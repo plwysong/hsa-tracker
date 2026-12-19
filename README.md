@@ -10,7 +10,7 @@ Everything runs on your own machine: a Node.js server, a SQLite database, and a 
 
 1. **Download the installer** from the [releases page](https://github.com/plwysong/hsa-tracker/releases/latest).
 2. Open the DMG and drag **HSA Tracker** into **Applications**.
-3. **First launch:** the app isn't code-signed with an Apple developer certificate, so macOS will block the first open. Double-click it, dismiss the warning, then go to System Settings → **Privacy & Security** → scroll down → **Open Anyway**. (On older macOS, right-click the app → **Open** → **Open** is enough.) This happens once per version.
+3. **First launch:** macOS asks whether to open an app downloaded from the internet. Click **Open**.
 4. In **Settings → Eligibility checks**, paste a Claude or ChatGPT API key (links are right there). The app recognizes which one it is and tests it immediately. Without a key, receipts are checked with free keyword matching.
 
 No Node.js, no terminal, no dependencies — the app is fully self-contained.
@@ -19,7 +19,7 @@ No Node.js, no terminal, no dependencies — the app is fully self-contained.
 
 ## Updating
 
-The app checks the releases page each time it opens and shows an **Update available** notice with a download button when a newer version exists (the running version shows at the bottom of the sidebar). Download the new DMG, drag the app to Applications, click **Replace** — and do the one-time Open Anyway step again, since each unsigned build re-triggers it.
+The app checks the releases page each time it opens and shows an **Update available** notice with a download button when a newer version exists (the running version shows at the bottom of the sidebar). Download the new DMG, drag the app to Applications, click **Replace**.
 
 **Updates never touch your data.** The app lives in /Applications; your data lives in `~/Library/Application Support/HSA Tracker/`.
 
@@ -68,10 +68,12 @@ npm start
 
 ```bash
 npm run dist        # self-contained dist/mac-arm64/HSA Tracker.app
-npm run installer   # the above + ad-hoc signing + dist/HSA Tracker Installer.dmg
+npm run installer   # the above + signing + notarization + dist/HSA Tracker Installer.dmg
 ```
 
-The `.app` is fully self-contained — recipients don't need Node.js or anything else. The installer script builds the DMG with `hdiutil` rather than electron-builder's dmg target, because the latter corrupts the ad-hoc code signature.
+The `.app` is fully self-contained — recipients don't need Node.js or anything else. The installer script builds the DMG with `hdiutil` rather than electron-builder's dmg target, because the latter has corrupted the app's code signature.
+
+The installer build needs a paid Apple Developer membership: a **Developer ID Application** certificate in your keychain, and a notarization login saved once with `xcrun notarytool store-credentials "hsa-tracker"`. Without them, `npm run dist` still builds an app for your own Mac.
 
 To publish a new version: bump `version` in package.json, `npm run installer`, then
 `gh release create vX.Y.Z "dist/HSA Tracker Installer.dmg" --title "HSA Tracker vX.Y.Z" --notes "..."`. Installed apps see the new release and show the update notice. Packaged builds contain no personal data.

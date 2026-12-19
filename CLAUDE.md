@@ -8,7 +8,7 @@ Local-first Mac desktop app (Electron + Express + Node built-in `node:sqlite`, n
 - `npm run dev` — same, with `--watch` and auto-exit disabled (`HSA_NO_AUTOEXIT=1`), on **port 8322** so it never collides with the installed app on 8321 (open http://localhost:8322)
 - `npm run app` — the real desktop window (Electron)
 - `npm test` — regression tests (node:test, throwaway database, stubbed AI; fixtures in test/ are anonymized — the repo is public). Run before every release.
-- `npm run installer` — full production build: packages the app, ad-hoc signs it, produces `dist/HSA Tracker Installer.dmg`
+- `npm run installer` — full production build: packages the app, signs it with the Developer ID certificate, has Apple notarize it, produces `dist/HSA Tracker Installer.dmg`. Needs the certificate and the `hsa-tracker` notarytool login in this Mac's keychain (see the script header). `HSA_TRIAL_DIR=<temp dir> npm run installer` makes an un-notarized trial build elsewhere
 - `npm run make-launcher` — (legacy) rebuilds a Desktop launcher app; normally unused since the app installs to /Applications
 
 ## Release process
@@ -18,7 +18,7 @@ Local-first Mac desktop app (Electron + Express + Node built-in `node:sqlite`, n
 2. `npm run installer`
 3. Commit + push first, so the release tag points at the commit that was built.
 4. `gh release create vX.Y.Z "dist/HSA Tracker Installer.dmg" --target master --title "HSA Tracker vX.Y.Z" --notes "..."` — notes in plain words for a non-technical reader. Installed apps poll `releases/latest` (hourly cache) and show an update notice.
-5. **Deploy the fresh build to this machine's /Applications** (standard step — see command below). The locally-built `.app` was never downloaded through a browser, so it carries no `com.apple.quarantine` flag and opens with no Gatekeeper dialog — unlike the DMG. This is how the owner stays current without the "Apple could not verify" prompt.
+5. **Deploy the fresh build to this machine's /Applications** (standard step — see command below). The app is notarized, so this is about keeping the owner current, not about avoiding a security prompt.
 
 Deploy command (used in step 5):
 `pkill -f "Applications/HSA Tracker.app/Contents/MacOS"; rm -rf "/Applications/HSA Tracker.app"; ditto "dist/mac-arm64/HSA Tracker.app" "/Applications/HSA Tracker.app"; open -a "HSA Tracker"`
@@ -27,7 +27,7 @@ Deploy command (used in step 5):
 ## Hard-won gotchas
 
 - **The installer must never carry private or dev files.** The build's `files` list in package.json excludes CLAUDE*.md, ROADMAP.md, .claude/, data/ and the seed file, and `scripts/make-installer.sh` refuses to build if any of them end up inside the app. (Through v1.6.0's first upload, CLAUDE.local.md shipped inside the DMG; those assets were replaced/removed.)
-- **Never use electron-builder's dmg target** — it corrupts the ad-hoc signature. `scripts/make-installer.sh` (used by `npm run installer`) builds the DMG with hdiutil instead.
+- **Never use electron-builder's dmg target** — it corrupted the app's signature. `scripts/make-installer.sh` (used by `npm run installer`) builds the DMG with hdiutil instead.
 - **Packaged app data** lives at `~/Library/Application Support/HSA Tracker/data/` (explicit `HSA_DATA_DIR` set in electron.js — don't trust Electron's userData naming). Folder-mode data lives in `./data/` (gitignored). **Updates must never touch user data.**
 - **Backups write to the real iCloud Drive by default.** Any test run or test copy of the app must set `HSA_ICLOUD_DIR=<temp dir>` (a stand-in for iCloud Drive) so it never writes into the owner's iCloud. `HSA_BACKUP_TICK_MS` / `HSA_BACKUP_QUIET_MS` shorten the automatic-backup timers for testing. Likewise `HSA_PDF_SERVICES_DIR=<temp dir>` keeps tests off the real Print menu, and a test copy should switch `ai_provider` to `keywords` *before* starting, or anything it imports (Inbox folder included) is sent to the owner's AI key.
 - **The Electron window always loads port 8321** (hardcoded in electron.js) and ignores `PORT`. To look at a built app's window on test data: quit the installed app, run the build with `HSA_DATA_DIR=<copy>` (and `HSA_ICLOUD_DIR`) on the default port, and confirm via `/api/stats` that 8321 is the copy first.
