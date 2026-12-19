@@ -2,7 +2,9 @@
 // stand-in "iCloud Drive" folder (HSA_ICLOUD_DIR) — never the real one.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, rmSync, copyFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, rmSync, copyFileSync, readFileSync, truncateSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,6 +16,7 @@ const backupsDir = () => path.join(ICLOUD, 'HSA Tracker', 'Backups');
 before(async () => {
   process.env.HSA_DATA_DIR = mkdtempSync(path.join(tmpdir(), 'hsa-test-'));
   process.env.HSA_ICLOUD_DIR = ICLOUD;
+  process.env.HSA_DOWNLOAD_MS = '1500';
   ({ db, setSetting, getSetting, RECEIPTS_DIR } = await import('../src/db.js'));
   ({ runBackup, listBackups, restoreBackup, backupFolder } = await import('../src/lib/backup.js'));
   writeFileSync(path.join(RECEIPTS_DIR, 'receipt-a.txt'), 'Sample Pharmacy\nAllergy relief 12.50\n');
@@ -49,7 +52,7 @@ test('a backup holds the records and receipt files, readable copies, and no secr
 });
 
 test('restore brings back records and missing receipt files, keeps this Mac\'s keys, and saves a safety copy first', async () => {
-  const [latest] = listBackups();
+  const [latest] = await listBackups();
   const before = expenses();
   // Things change after the backup: an edit, a new expense, a lost file, a new key.
   db.exec("UPDATE expenses SET amount = 99 WHERE description = 'Allergy relief'");
@@ -63,13 +66,13 @@ test('restore brings back records and missing receipt files, keeps this Mac\'s k
   assert.equal(r.missingFiles, 0);
   assert.ok(existsSync(path.join(RECEIPTS_DIR, 'receipt-a.txt')));
   assert.equal(getSetting('anthropic_api_key'), 'newer-key-on-this-mac');
-  const safety = listBackups().filter(b => b.beforeRestore);
+  const safety = (await listBackups()).filter(b => b.beforeRestore);
   assert.equal(safety.length, 1);
   assert.equal(safety[0].receipts, 1);
 });
 
 test('a backup from an older version (missing a newer column) still restores', async () => {
-  const [latest] = listBackups().filter(b => !b.beforeRestore);
+  const [latest] = (await listBackups()).filter(b => !b.beforeRestore);
   const old = latest.file.replace('.db', '').replace(/(\d{6})$/, '000000') + '.db';
   copyFileSync(path.join(backupsDir(), latest.file), path.join(backupsDir(), old));
   const conn = new DatabaseSync(path.join(backupsDir(), old));
@@ -78,6 +81,59 @@ test('a backup from an older version (missing a newer column) still restores', a
   await restoreBackup(path.join(ICLOUD, 'HSA Tracker'), old);
   assert.equal(expenses().length, 1);
   assert.equal(db.prepare('SELECT triage_engine FROM expenses').get().triage_engine, null);
+});
+
+// A named pipe stands in for a file iCloud hasn't downloaded: opening it waits until data arrives.
+const asStillDownloading = p => { rmSync(p, { force: true }); execFileSync('mkfifo', [p]); };
+
+test('listing backups never waits for a file that is still in iCloud', async () => {
+  const mine = await runBackup({ plain: false });
+  asStillDownloading(path.join(backupsDir(), mine.file));
+  // Made on another Mac, and only in the cloud: it has a size, but nothing stored here.
+  const elsewhere = 'HSA-backup-2019-01-01-000000.db';
+  writeFileSync(path.join(backupsDir(), elsewhere), '');
+  truncateSync(path.join(backupsDir(), elsewhere), 50_000_000);
+  const list = await listBackups();
+  const a = list.find(b => b.file === mine.file), b = list.find(x => x.file === elsewhere);
+  assert.deepEqual([a.expenses, a.receipts], [mine.expenses, mine.receipts]);
+  assert.deepEqual([b.inCloud, b.expenses, b.receipts], [true, null, null]);
+  rmSync(path.join(backupsDir(), mine.file));
+  rmSync(path.join(backupsDir(), elsewhere));
+});
+
+test('a restore waits for a slow download without freezing the app', async () => {
+  const [latest] = (await listBackups()).filter(b => !b.beforeRestore);
+  const src = path.join(backupsDir(), latest.file);
+  const bytes = readFileSync(src);
+  asStillDownloading(src);
+  let ticks = 0;
+  const pulse = setInterval(() => ticks++, 20);
+  const restore = restoreBackup(path.join(ICLOUD, 'HSA Tracker'), latest.file);
+  await assert.rejects(restoreBackup(path.join(ICLOUD, 'HSA Tracker'), latest.file), /already running/);
+  await new Promise(r => setTimeout(r, 300));
+  await writeFile(src, bytes); // the download arrives
+  await restore;
+  clearInterval(pulse);
+  assert.ok(ticks >= 5, `the app kept running while it waited (${ticks} ticks)`);
+  assert.equal(expenses().length, 1);
+  rmSync(src);
+  writeFileSync(src, bytes);
+});
+
+test('a download that never arrives changes nothing, and a later restore still works', async () => {
+  const [latest] = (await listBackups()).filter(b => !b.beforeRestore);
+  const src = path.join(backupsDir(), latest.file);
+  const bytes = readFileSync(src);
+  const records = expenses(), files = readdirSync(backupsDir()).length;
+  asStillDownloading(src);
+  await assert.rejects(restoreBackup(path.join(ICLOUD, 'HSA Tracker'), latest.file), /still downloading/);
+  assert.deepEqual(expenses(), records);
+  assert.equal(readdirSync(backupsDir()).length, files); // not even a safety copy was needed
+  await writeFile(src, bytes); // lets the abandoned read finish
+  rmSync(src);
+  writeFileSync(src, bytes);
+  await restoreBackup(path.join(ICLOUD, 'HSA Tracker'), latest.file);
+  assert.deepEqual(expenses(), records);
 });
 
 test('only the newest 30 backups are kept (safety copies aside)', async () => {

@@ -13,6 +13,7 @@
 //
 // API keys and the email password are never written to a backup.
 import { existsSync, mkdirSync, readdirSync, copyFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,7 @@ const ICLOUD_ROOT = process.env.HSA_ICLOUD_DIR || path.join(os.homedir(), 'Libra
 const KEEP = 30;
 const QUIET_MS = Number(process.env.HSA_BACKUP_QUIET_MS) || 3 * 60 * 1000; // back up once things have been quiet this long…
 const MAX_WAIT_MS = 30 * 60 * 1000; // …or after this long, even if changes keep coming
+const DOWNLOAD_MS = Number(process.env.HSA_DOWNLOAD_MS) || 3 * 60 * 1000; // longest wait for iCloud to hand over one file
 const SNAPSHOT = /^HSA-backup-(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})(-before-restore)?\.db$/;
 // Settings that belong to this Mac rather than to the records: never copied over by a restore.
 const MACHINE_KEYS = [...SECRET_KEYS, 'backup_dir', 'backup_auto', 'backup_plain', 'backup_last_at', 'backup_last_error', 'backup_last_audit', 'backup_last_counts'];
@@ -54,6 +56,25 @@ function placeFile(from, to) {
   const partial = to + '.partial';
   copyFileSync(from, partial);
   renameSync(partial, to);
+}
+
+/**
+ * Copies a file out of the (possibly syncing) folder. Opening a file that iCloud has
+ * moved off this Mac waits for the download, so it must never be a synchronous read:
+ * that froze the whole app. Gives up after DOWNLOAD_MS.
+ */
+async function fetchFile(from, to) {
+  let timer;
+  const tooSlow = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('This backup is still downloading from iCloud. Nothing has been changed — check your internet connection, then try again in a few minutes.')), DOWNLOAD_MS);
+  });
+  try {
+    const data = await Promise.race([readFile(from), tooSlow]);
+    await writeFile(to + '.partial', data);
+    await rename(to + '.partial', to);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 let running = false;
@@ -161,21 +182,36 @@ API keys and email passwords are never stored here.
 `);
 }
 
-/** Backups in a folder (the backup folder by default), newest first, with what each holds. */
-export function listBackups(folder = backupFolder()) {
-  const dir = path.join(folder || '', 'Backups');
-  if (!folder || !existsSync(dir)) return [];
-  return readdirSync(dir).filter(f => SNAPSHOT.test(f)).sort().reverse().map(file => {
+/**
+ * Backups in a folder (the backup folder by default), newest first, with what each holds.
+ * Never waits for a download: counts come from this Mac's own history when it made the
+ * backup, and a file that is only in the cloud is listed as `inCloud`, without counts.
+ */
+export async function listBackups(folder = backupFolder()) {
+  if (!folder) return [];
+  const dir = path.join(folder, 'Backups');
+  const files = (await readdir(dir).catch(() => [])).filter(f => SNAPSHOT.test(f)).sort().reverse();
+  const known = new Map();
+  for (const { detail } of db.prepare("SELECT detail FROM audit_log WHERE event = 'backup'").all()) {
+    try { const d = JSON.parse(detail); known.set(d.file, { expenses: d.expenses, receipts: d.receipts }); } catch { /* unreadable entry */ }
+  }
+  return Promise.all(files.map(async file => {
     const [, y, mo, d, h, mi, s, before] = file.match(SNAPSHOT);
-    let counts = { expenses: null, receipts: null };
-    try {
-      const conn = new DatabaseSync(path.join(dir, file), { readOnly: true });
-      counts = countsOf(conn);
-      conn.close();
-    } catch { /* still syncing down, or not a backup — listed without counts */ }
-    return { file, folder, at: `${y}-${mo}-${d}T${h}:${mi}:${s}`, beforeRestore: !!before, ...counts };
-  });
+    const p = path.join(dir, file);
+    const st = await stat(p).catch(() => null);
+    const inCloud = !!st && st.size > 0 && st.blocks === 0; // it has a size, but nothing is stored on this Mac
+    let counts = known.get(file);
+    if (!counts && st && !inCloud) {
+      try {
+        const conn = new DatabaseSync(p, { readOnly: true });
+        try { counts = countsOf(conn); } finally { conn.close(); }
+      } catch { /* not a readable backup — listed without counts */ }
+    }
+    return { file, folder, at: `${y}-${mo}-${d}T${h}:${mi}:${s}`, beforeRestore: !!before, inCloud, expenses: null, receipts: null, ...counts };
+  }));
 }
+
+let restoring = false;
 
 /**
  * Replaces this Mac's records with a backup's. Takes a safety backup of what's
@@ -184,55 +220,65 @@ export function listBackups(folder = backupFolder()) {
  */
 export async function restoreBackup(folder, file) {
   if (!SNAPSHOT.test(file || '')) throw new Error('Choose a backup to restore.');
+  if (restoring) throw new Error('A restore is already running.');
   const src = path.join(folder, 'Backups', file);
   if (!existsSync(src)) throw new Error("That backup isn't there — if it's in iCloud Drive, it may still be downloading.");
-
-  // What's on this Mac now is saved first, so a restore can always be undone.
-  if (countsOf(db).receipts || countsOf(db).expenses) {
-    if (backupFolder()) await runBackup({ label: 'before-restore', plain: false });
-    else throw new Error('Choose a backup folder in Settings first, so what is on this Mac can be saved before restoring.');
-  }
-
-  const keep = Object.fromEntries(MACHINE_KEYS.map(k => [k, getSetting(k)]).filter(([, v]) => v !== null));
-
-  // Receipt files the backup needs, from its "receipt files" store.
-  const snap = new DatabaseSync(src, { readOnly: true });
-  const needed = snap.prepare('SELECT filename, sha256 FROM receipts WHERE filename IS NOT NULL').all();
-  snap.close();
-  let missing = 0;
-  for (const r of needed) {
-    const to = path.join(RECEIPTS_DIR, r.filename);
-    const from = path.join(folder, 'Backups', 'receipt files', storeName(r));
-    if (existsSync(to)) continue;
-    if (existsSync(from)) copyFileSync(from, to); else missing++;
-  }
-
-  // Table by table, only the columns both sides have — a backup from an older
-  // version restores into this one, and newer columns keep their defaults.
-  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND (name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence')").all().map(t => t.name);
-  db.exec('PRAGMA foreign_keys = OFF');
-  db.prepare('ATTACH DATABASE ? AS src').run(src);
+  restoring = true;
+  const local = path.join(os.tmpdir(), `hsa-restore-${process.pid}-${Date.now()}.db`);
   try {
-    db.exec('BEGIN');
+    // Everything that may need downloading comes first, so a slow or failed download
+    // leaves this Mac's records exactly as they were.
+    await fetchFile(src, local);
+    const snap = new DatabaseSync(local, { readOnly: true });
+    let needed;
+    try { needed = snap.prepare('SELECT filename, sha256 FROM receipts WHERE filename IS NOT NULL').all(); } finally { snap.close(); }
+    let missing = 0;
+    for (const r of needed) {
+      const to = path.join(RECEIPTS_DIR, r.filename);
+      const from = path.join(folder, 'Backups', 'receipt files', storeName(r));
+      if (existsSync(to)) continue;
+      if (existsSync(from)) await fetchFile(from, to); else missing++;
+    }
+
+    // What's on this Mac now is saved first, so a restore can always be undone.
+    if (countsOf(db).receipts || countsOf(db).expenses) {
+      if (backupFolder()) await runBackup({ label: 'before-restore', plain: false });
+      else throw new Error('Choose a backup folder in Settings first, so what is on this Mac can be saved before restoring.');
+    }
+
+    const keep = Object.fromEntries(MACHINE_KEYS.map(k => [k, getSetting(k)]).filter(([, v]) => v !== null));
+
+    // Table by table, only the columns both sides have — a backup from an older
+    // version restores into this one, and newer columns keep their defaults.
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND (name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence')").all().map(t => t.name);
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.prepare('ATTACH DATABASE ? AS src').run(local);
     try {
-      for (const t of tables) {
-        db.exec(`DELETE FROM main."${t}"`); // a table the backup doesn't have yet starts empty
-        if (!db.prepare('SELECT 1 FROM src.sqlite_master WHERE name = ?').get(t)) continue;
-        const theirs = db.prepare("SELECT name FROM pragma_table_info(?, 'src')").all(t).map(c => c.name);
-        const ours = new Set(db.prepare("SELECT name FROM pragma_table_info(?, 'main')").all(t).map(c => c.name));
-        const cols = theirs.filter(c => ours.has(c)).map(c => `"${c}"`).join(', ');
-        if (cols) db.exec(`INSERT INTO main."${t}" (${cols}) SELECT ${cols} FROM src."${t}"`);
-      }
-      for (const [k, v] of Object.entries(keep)) setSetting(k, v);
-      db.exec('COMMIT');
-    } catch (err) { db.exec('ROLLBACK'); throw err; }
+      db.exec('BEGIN');
+      try {
+        for (const t of tables) {
+          db.exec(`DELETE FROM main."${t}"`); // a table the backup doesn't have yet starts empty
+          if (!db.prepare('SELECT 1 FROM src.sqlite_master WHERE name = ?').get(t)) continue;
+          const theirs = db.prepare("SELECT name FROM pragma_table_info(?, 'src')").all(t).map(c => c.name);
+          const ours = new Set(db.prepare("SELECT name FROM pragma_table_info(?, 'main')").all(t).map(c => c.name));
+          const cols = theirs.filter(c => ours.has(c)).map(c => `"${c}"`).join(', ');
+          if (cols) db.exec(`INSERT INTO main."${t}" (${cols}) SELECT ${cols} FROM src."${t}"`);
+        }
+        for (const [k, v] of Object.entries(keep)) setSetting(k, v);
+        db.exec('COMMIT');
+      } catch (err) { db.exec('ROLLBACK'); throw err; }
+    } finally {
+      db.exec('DETACH DATABASE src');
+      db.exec('PRAGMA foreign_keys = ON');
+    }
+    audit('restore', { file, missingFiles: missing });
+    setSetting('backup_last_audit', maxAudit());
+    return { ...countsOf(db), missingFiles: missing };
   } finally {
-    db.exec('DETACH DATABASE src');
-    db.exec('PRAGMA foreign_keys = ON');
+    rmSync(local, { force: true });
+    rmSync(local + '.partial', { force: true });
+    restoring = false;
   }
-  audit('restore', { file, missingFiles: missing });
-  setSetting('backup_last_audit', maxAudit());
-  return { ...countsOf(db), missingFiles: missing };
 }
 
 /** Status for Settings and the sidebar. */

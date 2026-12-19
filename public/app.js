@@ -332,7 +332,7 @@ const ago = iso => {
 };
 const whereName = st => st.isICloud ? 'iCloud Drive' : String(st.folder || '').replace(/^\/Users\/[^/]+/, '~');
 const backupWhen = b => new Date(b.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-const backupWhat = b => b.expenses == null ? 'still downloading from the cloud' : `${b.expenses} approved expense${b.expenses === 1 ? '' : 's'} · ${b.receipts} receipt${b.receipts === 1 ? '' : 's'}`;
+const backupWhat = b => b.expenses == null ? (b.inCloud ? 'stored in the cloud — downloads when you restore it' : "can't see what's inside") : `${b.expenses} approved expense${b.expenses === 1 ? '' : 's'} · ${b.receipts} receipt${b.receipts === 1 ? '' : 's'}`;
 
 function backupLine(st) {
   if (!st.folder) return { warn: true, text: 'Not backed up — set it up in Settings' };
@@ -392,7 +392,7 @@ async function openRestorePicker(pre = null) {
 function confirmRestore(b, folder = '') {
   openModal(`
     <h3>Restore your backup from ${esc(backupWhen(b))}?</h3>
-    <p style="font-size:13.5px;line-height:1.5;margin:0 0 10px">This brings back <strong>${esc(backupWhat(b))}</strong> and your settings, exactly as they were when the backup was made.</p>
+    <p style="font-size:13.5px;line-height:1.5;margin:0 0 10px">This brings back <strong>${b.expenses == null ? 'the records in that backup' : esc(backupWhat(b))}</strong> and your settings, exactly as they were when the backup was made.${b.inCloud ? ' It downloads first, which can take a few minutes.' : ''}</p>
     <ul style="font-size:13px;color:var(--ink-2);line-height:1.6;margin:0 0 4px;padding-left:18px">
       <li>Anything already on this Mac is saved as a backup first — nothing is lost.</li>
       <li>Your AI key and email password are never in backups. If this Mac has them, they're kept; otherwise enter them in Settings afterwards.</li>

@@ -681,14 +681,14 @@ api.post('/intake/reveal', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-api.get('/backup/list', wrap((req, res) => res.json(listBackups(req.query.folder || backupFolder()))));
+api.get('/backup/list', wrap(async (req, res) => res.json(await listBackups(req.query.folder || backupFolder()))));
 
 api.post('/backup/choose-restore-folder', wrap(async (req, res) => {
   const picked = await chooseFolder('Choose the folder that holds your HSA Tracker backups');
   if (!picked) return res.json({ cancelled: true });
   const root = backupRootIn(picked);
   if (!root) return res.status(400).json({ error: "No HSA Tracker backups were found in that folder." });
-  res.json({ folder: root, backups: listBackups(root) });
+  res.json({ folder: root, backups: await listBackups(root) });
 }));
 
 api.post('/backup/restore', wrap(async (req, res) => {
@@ -697,9 +697,9 @@ api.post('/backup/restore', wrap(async (req, res) => {
 }));
 
 // On a Mac with no records yet: is there a backup waiting in iCloud Drive?
-api.get('/backup/found', wrap((req, res) => {
+api.get('/backup/found', wrap(async (req, res) => {
   const empty = !db.prepare('SELECT 1 FROM receipts LIMIT 1').get() && !db.prepare('SELECT 1 FROM expenses LIMIT 1').get();
-  const latest = empty ? listBackups(backupFolder() || icloudFolder()).find(b => !b.beforeRestore && (b.expenses || b.receipts)) : null;
+  const latest = empty ? (await listBackups(backupFolder() || icloudFolder())).find(b => !b.beforeRestore && (b.inCloud || b.expenses || b.receipts)) : null;
   res.json({ backup: latest ? { ...latest, inICloud: latest.folder === icloudFolder() } : null });
 }));
 
