@@ -1,6 +1,6 @@
 {
   "name": "hsa-tracker",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "Local-first HSA eligible expense tracker with AI receipt triage",
   "type": "module",
   "main": "electron.js",
@@ -51,7 +51,6 @@
     "@tesseract.js-data/eng": "^1.0.0",
     "archiver": "^7.0.1",
     "express": "^4.21.2",
-    "heic-convert": "^2.1.0",
     "imapflow": "^1.0.171",
     "mailparser": "^3.7.2",
     "multer": "^1.4.5-lts.1",

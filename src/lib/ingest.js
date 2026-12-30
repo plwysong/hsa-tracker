@@ -5,6 +5,7 @@ import { writeFileSync, readFileSync, unlinkSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { setHsaCard, db, RECEIPTS_DIR, sha256File, audit, localToday, cents } from '../db.js';
 import { extractText } from './extract.js';
+import { identify } from './formats.js';
 import { triageReceipt } from './triage.js';
 import { allocateDiscount, recordDocument, linkPayments } from './payments.js';
 
@@ -36,7 +37,9 @@ function safeName(name) {
  * Ingest one document. Returns the job object immediately; processing continues async.
  * meta: { originalName, mime, source: 'upload'|'email', sourceDetail }
  */
-export function ingestDocument(buffer, meta) {
+export function ingestDocument(buffer, given) {
+  // What the file really is, not what its name or the browser said.
+  const meta = { ...given, mime: identify(buffer, given.mime, given.originalName).mime };
   const job = {
     id: ++jobCounter,
     name: meta.originalName,
@@ -142,7 +145,7 @@ const linkNote = job => (job.linkedPayment ? 'Linked with its proof of payment �
 // The receipt's meta column holds source details (email headers etc.) plus the
 // extraction outcome; strip the outcome so it is rewritten, not stacked.
 function sourceDetailOf(receipt) {
-  const { extractMethod, extractError, ...detail } = JSON.parse(receipt.meta || '{}');
+  const { extractMethod, extractError, extractHelp, ...detail } = JSON.parse(receipt.meta || '{}');
   return detail;
 }
 
@@ -154,7 +157,7 @@ async function extractInto(receiptId, buffer, mime, originalName, sourceDetail) 
     ({ text, method } = await extractText(buffer, mime, originalName));
   } catch (err) {
     db.prepare('UPDATE receipts SET meta = ? WHERE id = ?')
-      .run(JSON.stringify({ extractMethod: 'failed', extractError: err.message, ...sourceDetail }), receiptId);
+      .run(JSON.stringify({ extractMethod: 'failed', extractError: err.message, ...(err.forUser && { extractHelp: err.message }), ...sourceDetail }), receiptId);
     throw err;
   }
   db.prepare('UPDATE receipts SET raw_text = ?, meta = ? WHERE id = ?')
@@ -266,7 +269,8 @@ async function extractAndTriage(job, receiptId, buffer, mime, originalName, sour
     text = await extractInto(receiptId, buffer, mime, originalName, sourceDetail);
   } catch (err) {
     job.status = 'error';
-    job.detail = `The file was stored but could not be read (${err.message}) — it's waiting in Review under Needs attention.`;
+    job.detail = err.forUser ? `Saved in Review. ${err.message}`
+      : `The file was stored but could not be read (${err.message}) — it's waiting in Review under Needs attention.`;
     audit('ingest_extract_error', { file: originalName, receiptId, error: err.message });
     return;
   }

@@ -38,15 +38,25 @@ test('a receipt saved to the Inbox is imported and moved to Imported', async () 
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM receipts WHERE original_name = 'pharmacy.txt'").get().n, 1);
 });
 
-test('files still arriving, and files the app cannot read, are left alone', async () => {
+test('files still arriving are left alone', async () => {
   const fresh = path.join(INBOX, 'just-saved.pdf');
   writeFileSync(fresh, '%PDF-1.4 still syncing');
-  const odd = path.join(INBOX, 'notes.pages');
-  writeFileSync(odd, 'x');
-  old(odd);
+  const downloading = path.join(INBOX, 'receipt.pdf.crdownload');
+  writeFileSync(downloading, '%PDF-1.4 half');
+  old(downloading);
   assert.equal(await scanInbox(), 0);
   assert.ok(existsSync(fresh));
-  assert.ok(existsSync(odd));
+  assert.ok(existsSync(downloading));
+});
+
+test('a file the app cannot open is kept, and says what to do', async () => {
+  const p = path.join(INBOX, 'mystery.bin');
+  writeFileSync(p, Buffer.from([0, 1, 2, 3, 0, 255, 254]));
+  old(p);
+  assert.equal(await scanInbox(), 1);
+  await settle();
+  const r = db.prepare("SELECT meta FROM receipts WHERE original_name = 'mystery.bin'").get();
+  assert.match(JSON.parse(r.meta).extractHelp, /Save as PDF/);
 });
 
 test('the same name imported twice is kept as two files, never overwritten', async () => {
@@ -55,7 +65,7 @@ test('the same name imported twice is kept as two files, never overwritten', asy
   old(p);
   await scanInbox();
   await settle();
-  assert.deepEqual(readdirSync(path.join(INBOX, 'Imported')).sort(), ['pharmacy (2).txt', 'pharmacy.txt']);
+  assert.deepEqual(readdirSync(path.join(INBOX, 'Imported')).sort(), ['mystery.bin', 'pharmacy (2).txt', 'pharmacy.txt']);
 });
 
 test('turning the Inbox off stops imports', async () => {

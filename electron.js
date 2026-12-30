@@ -34,6 +34,7 @@ if (app.isPackaged && !process.env.HSA_DATA_DIR) {
 // From here on only this app's own window can approve, delete or change settings.
 const { lockToApp, appKey, APP_HEADER } = await import('./src/lib/lock.js');
 const { onApprovalsChange, declineAll } = await import('./src/lib/approvals.js');
+const { enableUpdates, swapOnQuit } = await import('./src/lib/updater.js');
 lockToApp();
 await import('./server.js');
 
@@ -122,3 +123,5 @@ app.on('second-instance', () => {
 });
 
 app.on('window-all-closed', () => app.quit());
+if (app.isPackaged) enableUpdates(() => app.quit());
+app.on('will-quit', swapOnQuit);

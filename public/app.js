@@ -135,24 +135,69 @@ function askPreHsa(data) {
 
 const dupLine = d => `${fmtDate(d.date)} · ${esc(d.provider || '—')} — ${esc(d.description)} · ${money(d.amount)} <span class="chip status-${d.status}">${d.status.replace('pending_review', 'to review')}</span>`;
 
-/** Resolves 'approve' (not a duplicate), 'reject' (only offered when canReject), or false. */
-function askDuplicate(data, canReject) {
+const dupWhere = d => ({ approved: 'Already in your Expenses', pending_review: 'Also in Review' }[d.status] || '');
+const cmpCard = (e, label) => `
+  <div class="cmp-card">
+    <div class="cmp-label">${label}</div>
+    <div class="cmp-title">${esc(e.description)}</div>
+    <div class="cmp-facts"><strong>${money(e.amount)}</strong> · ${fmtDate(e.date)} · ${esc(e.provider || '—')}</div>
+    <div class="cmp-facts muted">${[e.order_ref && `Order ref ${esc(e.order_ref)}`, esc(e.receipt_name || e.receipt_original_name || '')].filter(Boolean).join(' · ') || '&nbsp;'}</div>
+    ${e.receipt_id ? receiptViewer(e.receipt_id, e.receipt_mime, `Receipt for ${e.description}`) : '<div class="cmp-none">No receipt attached</div>'}
+  </div>`;
+
+/**
+ * Puts purchases that look the same side by side, receipts included, and asks which it is.
+ * groups: [{ self, others }]. Resolves 'keep' (separate purchases), 'reject' (only offered
+ * when canReject), or false.
+ */
+function askDuplicate(groups, { canReject, approving }) {
   return new Promise(resolve => {
     openModal(`
-      <h3>Possible duplicate</h3>
-      <p style="font-size:13.5px;line-height:1.5;margin:0 0 8px">${esc(data.error)}</p>
-      <div class="dup-list">${data.matches.map(d => `<div>${dupLine(d)}</div>`).join('')}</div>
-      <p style="font-size:13px;color:var(--ink-2);line-height:1.5;margin:10px 0 4px">If it's the same purchase, approving it would count it twice. Two separate purchases are fine — for example, two boxes bought on separate receipts. <strong>Not a duplicate</strong> approves it and won't ask about ${data.matches.length === 1 ? 'this pair' : 'these'} again.</p>
+      <h3>Is this the same purchase?</h3>
+      <p class="cmp-intro">The date, amount and provider match. Compare the receipts: the same order or prescription number means it's one purchase, and keeping both would count it twice.</p>
+      ${groups.map(g => `<div class="cmp">${cmpCard(g.self, 'This one')}${g.others.map(o => cmpCard(o, dupWhere(o))).join('')}</div>`).join('')}
       <div class="m-actions">
         <button class="btn" data-close>Cancel</button>
-        ${canReject ? '<button class="btn danger" id="m-dup-reject">Reject this one</button>' : ''}
-        <button class="btn primary" id="m-dup-ok">Not a duplicate — approve</button>
+        ${canReject ? '<button class="btn danger" id="m-dup-reject">Same purchase — reject this one</button>' : ''}
+        <button class="btn primary" id="m-dup-ok">${approving ? 'Separate purchases — approve' : `Separate purchases — keep ${groups.some(g => g.others.length > 1) ? 'all' : 'both'}`}</button>
       </div>`);
     const pick = c => () => { resolve(c); closeModal(); };
-    $('#m-dup-ok').addEventListener('click', pick('approve'));
+    $('#m-dup-ok').addEventListener('click', pick('keep'));
     $('#m-dup-reject')?.addEventListener('click', pick('reject'));
+    $$('#modal .cmp').forEach(el => el.addEventListener('click', ev => {
+      const file = ev.target.closest('[data-open-file]');
+      if (file) window.open(`/api/receipts/${file.dataset.openFile}/file`, '_blank');
+    }));
     onModalClose = () => resolve(false);
   });
+}
+
+/** Compare one expense with its possible duplicates and act on the answer. Resolves to it, or false. */
+async function compareDuplicates(id) {
+  const e = await api(`/expenses/${id}`);
+  if (!e.duplicates?.length) return 'keep'; // settled in the meantime
+  const c = await askDuplicate([{ self: e, others: e.duplicates }], { canReject: true });
+  if (c === 'keep') {
+    await api(`/expenses/${id}/not-duplicate`, { method: 'POST' });
+    toast("Kept — it won't ask again");
+  } else if (c === 'reject') {
+    await api(`/expenses/${id}/reject`, { method: 'POST' });
+    toast('Rejected (kept in records)');
+  }
+  return c;
+}
+
+/** The purchases behind a server's "possible duplicate" answer, each pair once. */
+async function duplicateGroups(data, { id, draft }) {
+  if (draft) return [{ self: draft, others: data.matches }];
+  const seen = new Set(), groups = [];
+  for (const self of id != null ? [id] : [...new Set((data.pairs || []).map(p => p.id))]) {
+    const e = await api(`/expenses/${self}`);
+    const others = (e.duplicates || []).filter(d => !seen.has(`${d.id}-${self}`));
+    others.forEach(d => seen.add(`${self}-${d.id}`));
+    if (others.length) groups.push({ self: e, others });
+  }
+  return groups;
 }
 
 /**
@@ -160,9 +205,9 @@ function askDuplicate(data, canReject) {
  * a date before the HSA (keep as record or count it) and a possible duplicate
  * (not a duplicate, or reject this one). Resolves to the pre-HSA choice used
  * ('record' | 'count' | null when it didn't apply), or false if the user
- * cancelled or rejected instead.
+ * cancelled or rejected instead. draft: an expense being added, which has no id yet.
  */
-async function approveGuarded(send, { rejectId } = {}) {
+async function approveGuarded(send, { rejectId, draft } = {}) {
   const opts = {};
   for (;;) {
     try { await send(opts); return opts.pre_hsa ?? null; }
@@ -173,7 +218,7 @@ async function approveGuarded(send, { rejectId } = {}) {
         if (!c) return false;
         opts.pre_hsa = c;
       } else if (code === 'possible_duplicate') {
-        const c = await askDuplicate(err.data, rejectId != null);
+        const c = await askDuplicate(await duplicateGroups(err.data, { id: rejectId, draft }), { canReject: rejectId != null, approving: true });
         if (!c) return false;
         if (c === 'reject') {
           await api(`/expenses/${rejectId}/reject`, { method: 'POST' });
@@ -185,8 +230,9 @@ async function approveGuarded(send, { rejectId } = {}) {
     }
   }
 }
-const dupChip = e => e.duplicates?.length
-  ? `<span class="chip dup" title="Same date, amount and provider as: ${esc(e.duplicates.map(d => `${d.description} (${d.status.replace('pending_review', 'to review')})`).join('; '))}">Possible duplicate</span>` : '';
+const dupChip = e => e.duplicates?.length ? '<span class="chip dup">Possible duplicate</span>' : '';
+// In Review the warning itself opens the comparison.
+const dupButton = e => e.duplicates?.length ? `<button class="chip dup" data-act="compare" data-eid="${e.id}">Possible duplicate — compare</button>` : '';
 // Items the keyword matcher judged (offline mode, or the AI engine failed) were
 // never looked at by AI, so they show that instead of a confidence level. Rows
 // from before triage_engine was recorded are recognized by their rationale.
@@ -197,9 +243,9 @@ const confChip = e => notAiChecked(e)
   ? '<span class="chip no-ai" title="Judged by keyword matching only — check it against the receipt yourself.">Not checked by AI</span>'
   : e.confidence ? `<span class="chip conf-${esc(e.confidence)}">${esc(e.confidence)} confidence</span>` : '';
 
-// Browsers can show these image types directly; anything else (PDF, HTML, text,
-// HEIC/TIFF) goes in a frame.
-const isWebImage = mime => /^image\/(jpeg|png|gif|webp|bmp)$/i.test(mime || '');
+// The server turns every format into something the window can draw. Photos arrive as an
+// image; documents, and TIFF scans (they can have many pages), go in a frame.
+const isWebImage = mime => /^image\/(?!tiff)/i.test(mime || '');
 const receiptViewer = (id, mime, title, extra = '') => isWebImage(mime)
   ? `<div class="drawer-receipt img ${extra}"><img src="/api/receipts/${id}/file" alt="${esc(title)}" title="Open full size" data-open-file="${id}"></div>`
   : `<div class="drawer-receipt ${extra}"><iframe src="/api/receipts/${id}/file#toolbar=0" title="${esc(title)}"></iframe></div>`;
@@ -306,7 +352,7 @@ function attentionHtml(docs) {
       <div class="item">
         <div class="body">
           <div class="desc">${esc(receiptProvider(r) || r.original_name || r.filename)}</div>
-          <div class="meta"><span>${fmtDate(receiptDate(r) || r.received_at)}</span>·<span class="${r.has_text ? '' : 'bad-text'}">${r.has_text ? 'Nothing to claim was found on it' : "The app couldn't read it"}</span>${receiptProvider(r) ? `<span class="muted">${esc(r.original_name || r.filename)}</span>` : ''}</div>
+          <div class="meta"><span>${fmtDate(receiptDate(r) || r.received_at)}</span>·<span class="${r.has_text ? '' : 'bad-text'}">${r.has_text ? 'Nothing to claim was found on it' : esc(r.extract_help || "The app couldn't read it")}</span>${receiptProvider(r) ? `<span class="muted">${esc(r.original_name || r.filename)}</span>` : ''}</div>
           <div class="i-actions" style="margin-top:8px;flex-wrap:wrap">
             <button class="btn small ghost" data-act="view-receipt" data-rid="${r.id}">${icon('eye')} View</button>
             <button class="btn small" data-act="att-add" data-rid="${r.id}">${icon('plus')} Add expense by hand</button>
@@ -1008,10 +1054,16 @@ views.review = async function () {
     const btn = e.target.closest('button');
     if (!btn) return;
     if (btn.dataset.act === 'view-receipt') window.open(`/api/receipts/${btn.dataset.rid}/file`, '_blank');
+    if (btn.dataset.act === 'compare') {
+      const id = Number(btn.dataset.eid), c = await compareDuplicates(id);
+      if (c === 'reject' && paneKey === 'review:' + id) closePane();
+      if (c) views.review();
+      return;
+    }
     const rid = Number(btn.dataset.rid);
     if (btn.dataset.act === 'att-add') {
       editExpenseModal(null, settings, async body => {
-        const c = await approveGuarded(o => api('/expenses', { method: 'POST', body: { ...body, receipt_id: rid, ...o } }));
+        const c = await approveGuarded(o => api('/expenses', { method: 'POST', body: { ...body, receipt_id: rid, ...o } }), { draft: { ...body, receipt_id: rid, receipt_mime: receiptById.get(rid)?.mime } });
         if (c === false) return;
         toast(approvedToast(c, 'Expense added with this receipt attached'));
         views.review();
@@ -1060,7 +1112,7 @@ views.review = async function () {
     if (btn.dataset.groupAct) {
       const ids = JSON.parse(btn.dataset.ids);
       if (!(await cardSaving)) return;
-      const c = await approveGuarded(o => api('/expenses/bulk', { method: 'POST', body: { ids, action: btn.dataset.groupAct, ...o } }));
+      const c = await approveGuarded(o => api('/expenses/bulk', { method: 'POST', body: { ids, action: btn.dataset.groupAct, ...o } }), { rejectId: ids.length === 1 ? ids[0] : null });
       if (c !== false) toast(`${ids.length} item${ids.length === 1 ? '' : 's'} ${btn.dataset.groupAct}${btn.dataset.groupAct === 'approve' ? 'd' : 'ed'}`);
       views.review();
     }
@@ -1166,7 +1218,7 @@ function renderGroup(key, list, settings, rc) {
           <div class="meta">
             <span>${fmtDate(e.date)}</span>·
             <span class="chip cat">${esc(e.category)}</span>
-            ${confChip(e)}${preHsaChip(e, settings)}${dupChip(e)}
+            ${confChip(e)}${preHsaChip(e, settings)}${dupButton(e)}
           </div>
         </div>
         <div class="amount">${money(e.amount)}</div>
@@ -1244,8 +1296,7 @@ function expensePaneHtml(e, settings) {
     ${e.duplicates?.length ? `<div class="pre-hsa-note dup">
       <strong>Possible duplicate.</strong> Same date, amount and provider as:
       ${e.duplicates.map(d => `<div style="margin-top:4px"><a href="#" data-goto="${d.id}">${dupLine(d)}</a></div>`).join('')}
-      <div style="margin-top:6px">If it's the same purchase, reject one of them so it isn't counted twice.</div>
-      <div style="margin-top:8px"><button class="btn small" data-pane-act="not-dup">Not a duplicate</button></div></div>` : ''}
+      <div style="margin-top:8px"><button class="btn small" data-pane-act="compare">Compare receipts</button></div></div>` : ''}
     ${beforeEstablished(e, settings) ? `<div class="pre-hsa-note">${e.status !== 'approved'
       ? `Dated before your HSA was opened (${fmtDate(settings.hsa_established)}). The IRS only counts expenses from after that date — if you approve it, you'll choose whether to keep it as a record or count it.`
       : e.pre_hsa_override
@@ -1404,11 +1455,7 @@ function openExpensePane(e, settings, refresh) {
         refresh(e.id);
       }
       if (act === 'reject') { await api(`/expenses/${e.id}/reject`, { method: 'POST' }); toast('Rejected (kept in records)'); refresh(e.id); }
-      if (act === 'not-dup') {
-        await api(`/expenses/${e.id}/not-duplicate`, { method: 'POST' });
-        toast("Marked not a duplicate — it won't ask again");
-        refresh(e.id);
-      }
+      if (act === 'compare' && await compareDuplicates(e.id)) refresh(e.id);
       if (act === 'pre-hsa') {
         await api(`/expenses/${e.id}/pre-hsa`, { method: 'POST', body: { count: !e.pre_hsa_override } });
         toast(e.pre_hsa_override ? 'Kept as a record — not counted' : 'Now counts toward your tax-free amount');
@@ -1453,8 +1500,7 @@ function reviewPaneHtml(e, settings, { list, next }) {
     ${e.duplicates?.length ? `<div class="pre-hsa-note dup">
       <strong>Possible duplicate.</strong> Same date, amount and provider as:
       ${e.duplicates.map(d => `<div style="margin-top:4px">${dupLine(d)}</div>`).join('')}
-      <div style="margin-top:6px">If it's the same purchase, reject this one so it isn't counted twice.</div>
-      <div style="margin-top:8px"><button class="btn small" data-rp-act="not-dup">Not a duplicate</button></div></div>` : ''}
+      <div style="margin-top:8px"><button class="btn small" data-rp-act="compare">Compare receipts</button></div></div>` : ''}
     ${beforeEstablished(e, settings) ? `<div class="pre-hsa-note">Dated before your HSA was opened (${fmtDate(settings.hsa_established)}). The IRS only counts expenses from after that date — if you approve it, you'll choose whether to keep it as a record or count it.</div>` : ''}
 
     <label class="hsa-card"><input type="checkbox" id="rp-hsa-card" ${e.hsa_card ? 'checked' : ''}> <span>Paid with my HSA card<small>Your HSA already paid for this, so it won't count as money you can still withdraw.</small></span></label>
@@ -1543,11 +1589,10 @@ function openReviewPane(e, settings, { list, order, rowFor }) {
       const act = ev.target.closest('[data-rp-act]')?.dataset.rpAct;
       if (!act) return;
       if (act === 'skip') { reviewShow(next.id); return; }
-      if (act === 'not-dup') {
-        await api(`/expenses/${e.id}/not-duplicate`, { method: 'POST' });
-        toast("Marked not a duplicate — it won't ask again");
-        reviewNext = e.id;
-        await views.review();
+      if (act === 'compare') {
+        const c = await compareDuplicates(e.id);
+        if (c === 'reject') await moveOn();
+        if (c === 'keep') { reviewNext = e.id; await views.review(); }
         return;
       }
       if (act === 'reject') {
@@ -1700,7 +1745,7 @@ views.ledger = async function ({ open } = {}) {
   wireExportMenu();
   $('#lg-add').addEventListener('click', () => {
     editExpenseModal(null, settings, async body => {
-      const c = await approveGuarded(o => api('/expenses', { method: 'POST', body: { ...body, ...o } }));
+      const c = await approveGuarded(o => api('/expenses', { method: 'POST', body: { ...body, ...o } }), { draft: body });
       if (c !== false) toast(approvedToast(c, 'Expense added'));
       refresh();
     });
@@ -2045,7 +2090,7 @@ async function renderIntakeSection(showEmail = false) {
   el.innerHTML = `
     <h3>Getting receipts in</h3>
     <div class="bk-row">
-      <div><div class="lbl">Drop files anywhere in this window</div><div class="sub">PDFs, photos, or an email dragged straight from Mail.</div></div>
+      <div><div class="lbl">Drop files anywhere in this window</div><div class="sub">PDFs, photos, Word files, or an email dragged straight from Mail. No need to convert anything.</div></div>
       <div class="ctl"><button class="btn small" data-in="upload">${icon('upload')} Add receipts…</button></div>
     </div>
     <div class="bk-row">
@@ -2460,14 +2505,42 @@ new BroadcastChannel('hsa-changes').onmessage = () => {
 
 // ---------------- Boot ----------------
 api('/meta').then(m => { const v = $('#app-version'); if (v && m.version) v.textContent = `v${m.version} · `; }).catch(() => { });
-api('/update-check').then(u => {
+api('/update-check').then(async u => {
   if (!u.updateAvailable) return;
   const el = document.createElement('div');
   el.className = 'card update-note';
-  el.innerHTML = `<div><strong>Update available</strong><div class="muted" style="font-size:12px">Version ${esc(u.latest)} — you have ${esc(u.current)}</div></div>
-    <a class="btn small primary" href="${esc(u.downloadUrl)}" target="_blank">Download</a>
-    <button class="btn small ghost" id="update-dismiss" title="Dismiss" aria-label="Dismiss">${icon('x')}</button>`;
-  el.querySelector('#update-dismiss').onclick = () => el.remove();
+  el.setAttribute('role', 'status');
+  const show = (title, sub, button = '', closable = true) => {
+    el.innerHTML = `<div><strong>${title}</strong><div class="muted" style="font-size:12px">${sub}</div></div>${button}
+      ${closable ? `<button class="btn small ghost" id="update-dismiss" title="Dismiss" aria-label="Dismiss">${icon('x')}</button>` : ''}`;
+    el.querySelector('#update-dismiss')?.addEventListener('click', () => el.remove());
+  };
+  // When the app can't replace itself, say the step people get stuck on.
+  const byHand = (title = 'Update available') => show(title, `Version ${esc(u.latest)}. After downloading, quit HSA Tracker before dragging the new one into Applications.`,
+    `<a class="btn small primary" href="${esc(u.downloadUrl)}" target="_blank">Download</a>`);
+  const follow = async () => {
+    const st = await api('/update').catch(() => null);
+    if (!st) { setTimeout(follow, 1500); return; }
+    if (st.phase === 'downloading') show('Downloading the update', `${st.percent}% — you can keep working`, '', false);
+    else if (st.phase === 'checking') show('Getting the update ready', 'Almost done', '', false);
+    else if (st.phase === 'error') { byHand("The update didn't work"); return; }
+    else if (st.phase === 'ready') {
+      show('Update ready', "HSA Tracker will close and reopen. Or it updates the next time you quit.", '<button class="btn small primary" id="update-restart">Restart now</button>');
+      el.querySelector('#update-restart').onclick = actionHandler(async () => {
+        await api('/update/restart', { method: 'POST' });
+        show('Updating', 'HSA Tracker will reopen in a moment', '', false);
+      });
+      return;
+    }
+    setTimeout(follow, 700);
+  };
+  const st = await api('/update');
+  if (st.phase !== 'idle') follow();
+  else if (!st.canUpdate) byHand();
+  else {
+    show('Update available', `Version ${esc(u.latest)} — you have ${esc(u.current)}`, '<button class="btn small primary" id="update-go">Update</button>');
+    el.querySelector('#update-go').onclick = actionHandler(async () => { await api('/update/start', { method: 'POST' }); follow(); });
+  }
   document.body.appendChild(el);
 }).catch(() => { });
 const initial = location.hash.replace('#/', '') || 'dashboard';

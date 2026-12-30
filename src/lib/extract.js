@@ -1,15 +1,7 @@
-// Document text extraction: PDF text layer via pdfjs, OCR fallback via tesseract.js,
-// HEIC → JPEG conversion so phone photos work.
+// Document text extraction: PDF text layer via pdfjs, OCR fallback via tesseract.js.
+// formats.js says what kind of file it is and converts the ones these can't read directly.
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-
-const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/tiff', 'image/gif', 'image/heic', 'image/heif']);
-const IMAGE_EXTS = ['jpg', 'jpeg', 'jfif', 'png', 'webp', 'bmp', 'tif', 'tiff', 'gif'];
-
-export function isSupported(mime, filename = '') {
-  const ext = filename.toLowerCase().split('.').pop();
-  return mime === 'application/pdf' || IMAGE_MIMES.has(mime) ||
-    [...IMAGE_EXTS, 'pdf', 'heic', 'heif', 'txt', 'csv', 'eml', 'html', 'htm'].includes(ext);
-}
+import { identify, isReceiptAttachment, photoToJpeg, tiffPages, wordText, wordPictures, iworkPreview, sheetRows, decodeText, plainError, CANT_OPEN, LOCKED } from './formats.js';
 
 /** Readable text from an HTML document or email body: styles/scripts dropped, tags collapsed. */
 export function htmlToText(html) {
@@ -61,11 +53,6 @@ async function ocrPdf(buffer, maxPages = 3) {
   }
   await doc.destroy();
   return parts.join('\n');
-}
-
-async function heicToJpeg(buffer) {
-  const { default: heicConvert } = await import('heic-convert');
-  return Buffer.from(await heicConvert({ buffer, format: 'JPEG', quality: 0.9 }));
 }
 
 // The English model ships with the app (@tesseract.js-data/eng) so OCR never
@@ -122,56 +109,61 @@ export async function ocrImage(buffer) {
   }
 }
 
+/** Reads several pictures (scan pages, photos in a document) as one text. */
+async function ocrAll(pictures) {
+  const parts = [];
+  for (const p of pictures) parts.push(await ocrImage(p));
+  return parts.join('\n').trim();
+}
+
 /**
- * Extract text from a receipt document.
- * Returns { text, method } where method is 'pdf-text' | 'pdf-ocr' | 'ocr' | 'plain'.
+ * Extract text from a receipt document of any kind.
+ * Returns { text, method }, e.g. 'pdf-text' | 'pdf-ocr' | 'ocr' | 'word' | 'plain'.
  */
 export async function extractText(buffer, mime, filename = '') {
-  const ext = filename.toLowerCase().split('.').pop();
-
-  if (mime === 'application/pdf' || ext === 'pdf') {
-    const text = await extractPdfText(buffer);
-    if (text.length >= 30) return { text, method: 'pdf-text' };
-    // Scanned PDFs have no text layer — rasterize the first pages and OCR them.
-    try {
-      const ocrText = await ocrPdf(buffer);
-      if (ocrText.trim().length >= 30) return { text: ocrText, method: 'pdf-ocr' };
-    } catch { /* rasterization unavailable — fall through with what we have */ }
-    return { text, method: 'pdf-text-sparse' };
-  }
-
-  if (mime === 'image/heic' || mime === 'image/heif' || ext === 'heic' || ext === 'heif') {
-    buffer = await heicToJpeg(buffer);
-    mime = 'image/jpeg';
-  }
-
-  if (IMAGE_MIMES.has(mime) || IMAGE_EXTS.includes(ext)) {
-    const text = await ocrImage(buffer);
-    return { text, method: 'ocr' };
-  }
-
-  // A saved email: same treatment as one the poller fetches — headers, the body
-  // as text, and the contents of any supported attachment read out in turn.
-  if (mime === 'message/rfc822' || ext === 'eml') {
-    const { simpleParser } = await import('mailparser');
-    const parsed = await simpleParser(buffer);
-    const parts = [`Email from: ${parsed.from?.text || ''}\nSubject: ${parsed.subject || ''}\nDate: ${parsed.date || ''}`];
-    const body = parsed.text || htmlToText(parsed.html);
-    if (body?.trim()) parts.push(body.trim());
-    for (const att of parsed.attachments || []) {
-      if (!isSupported(att.contentType, att.filename || '')) continue;
+  switch (identify(buffer, mime, filename).kind) {
+    case 'pdf': {
+      let text;
+      try { text = await extractPdfText(buffer); }
+      catch (err) { throw err.name === 'PasswordException' ? plainError(LOCKED) : err; }
+      if (text.length >= 30) return { text, method: 'pdf-text' };
+      // Scanned PDFs have no text layer — rasterize the first pages and OCR them.
       try {
-        const inner = await extractText(att.content, att.contentType, att.filename || '');
-        if (inner.text?.trim()) parts.push(`--- Attachment: ${att.filename || att.contentType} ---\n${inner.text.trim()}`);
-      } catch { /* one unreadable attachment shouldn't sink the email */ }
+        const ocrText = await ocrPdf(buffer);
+        if (ocrText.trim().length >= 30) return { text: ocrText, method: 'pdf-ocr' };
+      } catch { /* rasterization unavailable — fall through with what we have */ }
+      return { text, method: 'pdf-text-sparse' };
     }
-    return { text: parts.join('\n\n'), method: 'eml' };
+    case 'image': return { text: await ocrImage(buffer), method: 'ocr' };
+    case 'photo': return { text: await ocrImage(await photoToJpeg(buffer, filename)), method: 'ocr' };
+    case 'tiff': return { text: await ocrAll(await tiffPages(buffer)), method: 'ocr' };
+    case 'iwork': return { text: await ocrImage(await iworkPreview(buffer)), method: 'ocr' };
+    case 'word': {
+      const text = (await wordText(buffer, filename)).replace(/\ufffc/g, '').trim();
+      if (text.length >= 30) return { text, method: 'word' };
+      const inPictures = await ocrAll(await wordPictures(buffer)); // a photo pasted into a document
+      return { text: [text, inPictures].filter(Boolean).join('\n'), method: 'word' };
+    }
+    case 'sheet': return { text: (await sheetRows(buffer)).map(r => r.join('  ').trim()).join('\n'), method: 'sheet' };
+    // A saved email: same treatment as one the poller fetches — headers, the body
+    // as text, and the contents of any readable attachment in turn.
+    case 'email': {
+      const { simpleParser } = await import('mailparser');
+      const parsed = await simpleParser(buffer);
+      const parts = [`Email from: ${parsed.from?.text || ''}\nSubject: ${parsed.subject || ''}\nDate: ${parsed.date || ''}`];
+      const body = parsed.text || htmlToText(parsed.html);
+      if (body?.trim()) parts.push(body.trim());
+      for (const att of parsed.attachments || []) {
+        if (!isReceiptAttachment(att.contentType, att.filename || '')) continue;
+        try {
+          const inner = await extractText(att.content, att.contentType, att.filename || '');
+          if (inner.text?.trim()) parts.push(`--- Attachment: ${att.filename || att.contentType} ---\n${inner.text.trim()}`);
+        } catch { /* one unreadable attachment shouldn't sink the email */ }
+      }
+      return { text: parts.join('\n\n'), method: 'eml' };
+    }
+    case 'html': return { text: htmlToText(decodeText(buffer)), method: 'html' };
+    case 'text': return { text: decodeText(buffer), method: 'plain' };
+    default: throw plainError(CANT_OPEN);
   }
-
-  if (mime === 'text/html' || ext === 'html' || ext === 'htm') {
-    return { text: htmlToText(buffer.toString('utf8')), method: 'html' };
-  }
-
-  // Plain text / csv fallback
-  return { text: buffer.toString('utf8'), method: 'plain' };
 }

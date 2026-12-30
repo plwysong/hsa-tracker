@@ -13,12 +13,9 @@ import { getSetting, setSetting, audit } from '../db.js';
 import { backupFolder, backupStatus } from './backup.js';
 import { ingestDocument } from './ingest.js';
 
-const TYPES = {
-  '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.jfif': 'image/jpeg', '.png': 'image/png',
-  '.webp': 'image/webp', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.gif': 'image/gif',
-  '.heic': 'image/heic', '.heif': 'image/heif', '.txt': 'text/plain', '.csv': 'text/csv', '.eml': 'message/rfc822',
-  '.html': 'text/html', '.htm': 'text/html',
-};
+// Every file is taken in (one the app can't open waits in Review, saying what to do), except
+// downloads still in progress and the lock files Office leaves beside an open document.
+const NOT_READY = /^~\$|^Icon\r$|\.(partial|part|download|crdownload|tmp)$/i;
 const SETTLE_MS = 5000; // a file this new may still be copying or syncing — wait for the next look
 // Tests and test copies point this at a stand-in, so they never touch the real Print menu.
 const PDF_SERVICES = process.env.HSA_PDF_SERVICES_DIR || path.join(os.homedir(), 'Library', 'PDF Services');
@@ -34,7 +31,7 @@ function ensureInbox() {
   mkdirSync(path.join(dir, 'Imported'), { recursive: true });
   const readMe = path.join(dir, 'About this folder.txt');
   if (!existsSync(readMe)) {
-    writeFileSync(readMe, 'Save receipts here — PDFs, photos, saved emails — and HSA Tracker adds them for review\n'
+    writeFileSync(readMe, 'Save receipts here — PDFs, photos, documents, saved emails — and HSA Tracker adds them for review\n'
       + 'automatically, then moves them to "Imported". From an iPhone: Share → Save to Files → HSA Tracker → Inbox.\n');
   }
   return dir;
@@ -58,15 +55,13 @@ export async function scanInbox() {
   let count = 0;
   try {
     for (const name of await readdir(dir)) {
-      if (name.startsWith('.') || name === 'Imported' || name === 'About this folder.txt' || name.endsWith('.partial')) continue;
-      const mime = TYPES[path.extname(name).toLowerCase()];
-      if (!mime) continue; // files the app can't read are left where they are
+      if (name.startsWith('.') || name === 'Imported' || name === 'About this folder.txt' || NOT_READY.test(name)) continue;
       const p = path.join(dir, name);
       const st = await stat(p);
-      if (!st.isFile() || Date.now() - st.mtimeMs < SETTLE_MS) continue;
+      if (!st.isFile() || !st.size || Date.now() - st.mtimeMs < SETTLE_MS) continue;
       // Async read: a file iCloud hasn't downloaded yet is fetched without stalling the app.
       const buffer = await readFile(p);
-      ingestDocument(buffer, { originalName: name, mime, source: 'upload', sourceDetail: { via: 'inbox' } });
+      ingestDocument(buffer, { originalName: name, source: 'upload', sourceDetail: { via: 'inbox' } });
       await rename(p, await uniqueTarget(path.join(dir, 'Imported'), name));
       count++;
     }

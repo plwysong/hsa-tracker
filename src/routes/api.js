@@ -7,7 +7,8 @@ import { runBackup, listBackups, restoreBackup, backupStatus, backupFolder, iclo
 import { intakeStatus, inboxFolder, scanInbox, syncPrintEntry } from '../lib/inbox.js';
 import { ingestDocument, retriageReceipt, listJobs, clearFinishedJobs } from '../lib/ingest.js';
 import { linkPayments } from '../lib/payments.js';
-import { isSupported } from '../lib/extract.js';
+import { viewable, forgetView } from '../lib/formats.js';
+import { canUpdate, prepareUpdate, restartToUpdate, updateState } from '../lib/updater.js';
 import { testProvider } from '../lib/triage.js';
 import { checkEmailNow, emailStatus, restartEmailPolling } from '../lib/email.js';
 import { ledgerCsv, fullJson, fullZip, receiptsZip, allReceiptsZip, summaryPdfBuffer } from '../lib/exporter.js';
@@ -44,7 +45,7 @@ api.get('/meta', (req, res) => res.json({ version: pkg.version }));
 
 // Update notifications: checks the public GitHub releases page (at most hourly)
 // and tells the UI when a newer version exists.
-const UPDATE_REPO = 'plwysong/hsa-tracker';
+const UPDATE_FEED = process.env.HSA_UPDATE_FEED || 'https://api.github.com/repos/plwysong/hsa-tracker/releases/latest'; // tests point it at a stand-in
 let updateCache = { at: 0, data: null };
 function isNewer(a, b) {
   const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
@@ -58,7 +59,7 @@ api.get('/update-check', wrap(async (req, res) => {
   if (updateCache.data && Date.now() - updateCache.at < 3600 * 1000) return res.json(updateCache.data);
   let out = { current: pkg.version, updateAvailable: false };
   try {
-    const r = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+    const r = await fetch(UPDATE_FEED, {
       headers: { 'user-agent': 'hsa-tracker', accept: 'application/vnd.github+json' },
     });
     if (r.ok) {
@@ -75,6 +76,19 @@ api.get('/update-check', wrap(async (req, res) => {
   } catch { /* offline or rate-limited — stay quiet */ }
   updateCache = { at: Date.now(), data: out };
   res.json(out);
+}));
+api.get('/update', wrap((req, res) => res.json(updateState())));
+// Only ever installs what the check above found, never an address from the request.
+api.post('/update/start', wrap((req, res) => {
+  const u = updateCache.data;
+  if (!u?.updateAvailable || !/\.dmg$/.test(u.downloadUrl) || !canUpdate()) return res.status(400).json({ error: "The app can't update itself here. Download the new version instead." });
+  prepareUpdate({ url: u.downloadUrl, version: u.latest });
+  res.json(updateState());
+}));
+api.post('/update/restart', wrap((req, res) => {
+  if (listJobs().some(j => ['queued', 'extracting', 'triaging'].includes(j.status))) return res.status(409).json({ error: 'A receipt is still being read. Try again when it finishes.' });
+  if (!restartToUpdate()) return res.status(409).json({ error: "The update isn't ready yet." });
+  res.json({ ok: true });
 }));
 
 // ---------- Stats / dashboard ----------
@@ -148,10 +162,15 @@ const similarProvider = (p, q) => {
 const pairKey = (x, y) => (x < y ? [x, y] : [y, x]);
 const isDismissed = (x, y) => !!db.prepare('SELECT 1 FROM not_duplicates WHERE a = ? AND b = ?').get(...pairKey(x, y));
 
+// Enough to put two purchases side by side.
+const BRIEF = `id, date, provider, description, amount, status, order_ref, receipt_id,
+  (SELECT mime FROM receipts r WHERE r.id = receipt_id) AS receipt_mime,
+  (SELECT COALESCE(original_name, filename) FROM receipts r WHERE r.id = receipt_id) AS receipt_name`;
+
 /** Possible duplicates for one expense-shaped object ({id?, date, amount, provider, receipt_id}). */
 export function duplicatesOf(e) {
   return db.prepare(`
-    SELECT id, date, provider, description, amount, status, receipt_id FROM expenses
+    SELECT ${BRIEF} FROM expenses
     WHERE status IN ${LIVE} AND date = ? AND ROUND(amount, 2) = ROUND(?, 2) AND id != ?
       AND NOT (? IS NOT NULL AND receipt_id IS ?)
   `).all(e.date, Number(e.amount), e.id ?? -1, e.receipt_id ?? null, e.receipt_id ?? null)
@@ -178,7 +197,7 @@ function duplicateMap() {
 function withDuplicates(rows) {
   const map = duplicateMap();
   if (!map.size) return rows;
-  const brief = db.prepare('SELECT id, date, provider, description, amount, status FROM expenses WHERE id = ?');
+  const brief = db.prepare(`SELECT ${BRIEF} FROM expenses WHERE id = ?`);
   for (const r of rows) if (map.has(r.id)) r.duplicates = map.get(r.id).map(id => brief.get(id));
   return rows;
 }
@@ -186,8 +205,9 @@ function dismissDuplicates(id, others) {
   const ins = db.prepare('INSERT OR IGNORE INTO not_duplicates (a, b) VALUES (?, ?)');
   for (const o of others) ins.run(...pairKey(Number(id), Number(o)));
 }
-const possibleDuplicate = (res, matches) => res.status(409).json({
-  code: 'possible_duplicate', matches,
+// pairs says which new purchase looks like which recorded one, when several are approved at once.
+const possibleDuplicate = (res, matches, pairs = null) => res.status(409).json({
+  code: 'possible_duplicate', matches, ...(pairs && { pairs }),
   error: 'This looks like one already in your expenses — same date, amount and provider.',
 });
 
@@ -370,7 +390,8 @@ api.post('/expenses/bulk', wrap((req, res) => {
   });
   if (dupPairs.length && !req.body.not_duplicate) {
     const seen = new Set();
-    return possibleDuplicate(res, dupPairs.map(p => p.other).filter(o => !seen.has(o.id) && seen.add(o.id)));
+    return possibleDuplicate(res, dupPairs.map(p => p.other).filter(o => !seen.has(o.id) && seen.add(o.id)),
+      dupPairs.map(p => ({ id: p.id, other: p.other.id })));
   }
   for (const p of dupPairs) dismissDuplicates(p.id, [p.other.id]);
   let affected = 0;
@@ -405,8 +426,8 @@ api.post('/expenses/:id/reimburse', wrap((req, res) => {
 api.post('/upload', upload.array('files', 20), wrap((req, res) => {
   const jobs = [];
   for (const f of req.files || []) {
-    if (!isSupported(f.mimetype, f.originalname)) {
-      jobs.push({ name: f.originalname, status: 'error', detail: `Unsupported file type (${f.mimetype})` });
+    if (!f.size) {
+      jobs.push({ name: f.originalname, status: 'error', detail: 'This file is empty, so there was nothing to add.' });
       continue;
     }
     jobs.push(ingestDocument(f.buffer, { originalName: f.originalname, mime: f.mimetype, source: 'upload', sourceDetail: {} }));
@@ -438,25 +459,31 @@ api.get('/receipts', wrap((req, res) => {
   `).all();
   const byId = new Map(rows.map(r => [r.id, r]));
   for (const r of rows) {
+    r.extract_help = JSON.parse(r.meta || '{}').extractHelp || null;
     r.payments = rows.filter(p => p.payment_for === r.id).map(p => ({ id: p.id, name: p.original_name || p.filename, payment_ref: p.payment_ref, amount_paid: p.amount_paid }));
     if (r.payment_for) { const t = byId.get(r.payment_for); r.payment_for_name = t ? (t.original_name || t.filename) : null; }
   }
   res.json(rows);
 }));
 
-api.get('/receipts/:id/file', wrap((req, res) => {
+api.get('/receipts/:id/file', wrap(async (req, res) => {
   const r = db.prepare('SELECT filename, mime, original_name FROM receipts WHERE id = ?').get(req.params.id);
   if (!r || !r.filename) return res.status(404).json({ error: 'Receipt not found' });
   const p = path.join(RECEIPTS_DIR, r.filename);
   if (!existsSync(p)) return res.status(404).json({ error: 'Receipt file missing on disk' });
-  if (r.mime) res.type(r.mime);
   // A saved web page or email is a receipt too, and shown inside the app its scripts could act
   // as the user. The sandbox stops them. (PDFs open in the browser's own viewer, which needs none.)
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (r.mime !== 'application/pdf') res.setHeader('Content-Security-Policy', "sandbox; frame-ancestors 'self'");
   const download = req.query.download === '1';
+  // To look at, a format the window can't draw is shown as a picture or page. A download is always the original.
+  const view = download ? { type: r.mime || 'application/octet-stream' } : await viewable(p, r.mime, r.original_name || r.filename);
+  res.type(view.type);
+  if (view.type !== 'application/pdf') {
+    // Pages made here (from an email, a Word file) also load nothing from the internet.
+    res.setHeader('Content-Security-Policy', `sandbox; frame-ancestors 'self'${view.made ? "; default-src 'none'; img-src data:; style-src 'unsafe-inline'" : ''}`);
+  }
   res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${encodeURIComponent(r.original_name || r.filename)}"`);
-  res.sendFile(p);
+  if (download) res.sendFile(p); else res.send(view.body);
 }));
 
 api.post('/receipts/:id/retriage', wrap((req, res) => {
@@ -492,6 +519,7 @@ api.delete('/receipts/:id', wrap((req, res) => {
   if (r.filename && !db.prepare('SELECT 1 FROM receipts WHERE filename = ? COLLATE NOCASE').get(r.filename)) {
     const p = path.join(RECEIPTS_DIR, r.filename);
     if (existsSync(p)) unlinkSync(p);
+    forgetView(p);
   }
   audit('receipt_delete', { id: r.id, file: r.original_name || r.filename, source: r.source, ...counts });
   res.json({ ok: true, ...counts });

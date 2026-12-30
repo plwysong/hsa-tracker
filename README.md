@@ -19,7 +19,7 @@ No Node.js, no terminal, no dependencies — the app is fully self-contained.
 
 ## Updating
 
-The app checks the releases page each time it opens and shows an **Update available** notice with a download button when a newer version exists (the running version shows at the bottom of the sidebar). Download the new DMG, drag the app to Applications, click **Replace**.
+The app checks the releases page each time it opens and shows an **Update available** notice when a newer version exists (the running version shows at the bottom of the sidebar). Click **Update** and keep working while it downloads, then **Restart now**, or just quit whenever you like. The app checks the new version is genuine before using it. Versions up to 2.3.1 only offer a download: quit HSA Tracker first, then drag the new one into Applications.
 
 **Updates never touch your data.** The app lives in /Applications; your data lives in `~/Library/Application Support/HSA Tracker/`.
 
@@ -27,7 +27,7 @@ The app checks the releases page each time it opens and shows an **Update availa
 
 - **Home** — your tax-free amount and how it adds up, an estimate of income tax saved (once you pick your tax rate), expenses by year and category, and recent approvals. Before the first receipt it explains how saving receipts works; for the first few it shows what happens next.
 - **Help** — how to use the app (adding receipts, withdrawing, taxes, a yearly check), how HSAs work, step-by-step account setup, and common questions. The IRS limits, tax answers and provider steps need a yearly check.
-- **Drag & drop ingestion** — drop PDF, photo (JPG/PNG/HEIC/TIFF/GIF/WebP), HTML, or saved-email (.eml) receipts anywhere in the app. Text is extracted (with OCR fallback for photos), split into line items, and AI-triaged.
+- **Drag & drop ingestion** — drop a receipt in whatever format it came in: PDF, any photo (HEIC, JPG, PNG, TIFF, WebP, AVIF, camera RAW…), Word, Pages, Excel, web pages or saved emails (.eml). Text is extracted (with OCR for photos and scans), split into line items, and AI-triaged. A file the app can't open is kept in Review with what to do next.
 - **AI eligibility triage** — each line item gets a verdict, a confidence level, and a plain-English rationale that becomes part of the permanent record. Clearly ineligible items (groceries, electronics…) are set aside — never silently deleted, and can be sent back to Review. A receipt where nothing was eligible waits in Review until you agree.
 - **Review** — check each item beside its receipt, then approve / reject, individually, per-receipt, or in bulk. Documents that produced nothing (unreadable, or nothing found) wait here under *Needs attention* until you add an expense by hand, try again, or mark them as having nothing to add. Supplements default to *Low confidence, needs a Letter of Medical Necessity* rather than being decided for you.
 - **Paid with my HSA card** — tick it in Review (per receipt or per item) and the expense is kept as proof but not counted, because your HSA already paid for it.
@@ -94,7 +94,9 @@ To publish a new version: bump `version` in package.json, `npm run installer`, t
 - `electron.js` — desktop-app entry point: runs the server in-process and shows the dashboard in its own window (single-instance; quits on window close).
 - `server.js` — Express entry point, localhost-only; also runs standalone for browser mode.
 - `src/db.js` — schema + settings. Uses Node's built-in `node:sqlite`, so there are no native build steps.
-- `src/lib/extract.js` — PDF text layer via pdfjs-dist, OCR via tesseract.js, HEIC conversion.
+- `src/lib/extract.js` — PDF text layer via pdfjs-dist, OCR via tesseract.js.
+- `src/lib/formats.js` — recognizes a file by its contents and converts it for reading and showing, with macOS's own tools.
+- `src/lib/updater.js` — downloads, verifies and swaps in a new version.
 - `src/lib/triage.js` — the eligibility prompt, the two API engines, and the keyword fallback.
 - `src/lib/ingest.js` — the shared pipeline: dedup → store → extract → triage → queue/discard, with an in-memory job tracker the UI polls.
 - `src/lib/email.js` — optional IMAP poller (imapflow + mailparser).

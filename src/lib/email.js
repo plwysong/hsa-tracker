@@ -5,7 +5,8 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { db, getSetting, audit } from '../db.js';
 import { ingestDocument } from './ingest.js';
-import { isSupported, htmlToText } from './extract.js';
+import { htmlToText } from './extract.js';
+import { isReceiptAttachment } from './formats.js';
 
 let pollTimer = null;
 let lastCheck = { at: null, result: null, error: null };
@@ -67,7 +68,7 @@ export async function checkEmailNow() {
         let ingested = false;
 
         for (const att of parsed.attachments || []) {
-          if (!isSupported(att.contentType, att.filename || '')) continue;
+          if (!isReceiptAttachment(att.contentType, att.filename || '')) continue;
           ingestDocument(att.content, {
             originalName: att.filename || `attachment-${seq}`,
             mime: att.contentType,
@@ -100,7 +101,7 @@ export async function checkEmailNow() {
           // The app couldn't turn this message into a receipt. Record it visibly instead
           // of silently dropping it — the email itself stays in the inbox for you to handle.
           const reason = (parsed.attachments || []).length
-            ? 'Had attachments, but none were a supported type (PDF, JPG, PNG, HEIC, TIFF, GIF).'
+            ? 'Had attachments, but none looked like a receipt (a PDF, photo or document).'
             : 'No attachment, and no readable text in the message body.';
           db.prepare('INSERT INTO skipped_emails (message_id, from_addr, subject, reason, email_date) VALUES (?, ?, ?, ?, ?)')
             .run(messageId, parsed.from?.text || '', parsed.subject || '', reason, parsed.date?.toISOString() || '');
