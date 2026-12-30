@@ -136,12 +136,20 @@ test('a download that never arrives changes nothing, and a later restore still w
   assert.deepEqual(expenses(), records);
 });
 
-test('only the newest 30 backups are kept (safety copies aside)', async () => {
-  for (let i = 0; i < 35; i++) writeFileSync(path.join(backupsDir(), `HSA-backup-2020-01-01-00${String(i).padStart(2, '0')}00.db`), '');
+test('older backups are thinned, not pushed out: the newest 30, one a day, one a month', async () => {
+  const at = n => `HSA-backup-${n}.db`;
+  const mine = () => readdirSync(backupsDir()).filter(f => f.startsWith('HSA-backup-') && !f.includes('before-restore'));
+  for (const f of mine()) rmSync(path.join(backupsDir(), f));
+  for (const n of ['2019-03-05-080000', '2019-03-20-080000', '2020-01-01-070000', '2020-01-02-070000']) writeFileSync(path.join(backupsDir(), at(n)), '');
+  for (let i = 0; i < 35; i++) writeFileSync(path.join(backupsDir(), at(`2020-01-03-00${String(i).padStart(2, '0')}00`)), ''); // a burst in one day
   await runBackup({ plain: false });
-  const files = readdirSync(backupsDir()).filter(f => f.startsWith('HSA-backup-'));
-  assert.equal(files.filter(f => !f.includes('before-restore')).length, 30);
-  assert.ok(files.some(f => f.includes('before-restore')));
+  const left = mine();
+  assert.equal(left.filter(f => f.includes('2020-01-03')).length, 29); // with today's, the newest 30
+  for (const n of ['2019-03-05-080000', '2019-03-20-080000', '2020-01-01-070000', '2020-01-02-070000']) assert.ok(left.includes(at(n)), n);
+  for (let d = 1; d <= 28; d++) for (const m of ['02', '03', '04']) writeFileSync(path.join(backupsDir(), at(`2020-${m}-${String(d).padStart(2, '0')}-090000`)), '');
+  await runBackup({ plain: false });
+  assert.deepEqual(mine().filter(f => f < at('2020-02-20')).sort(), [at('2019-03-20-080000'), at('2020-01-03-003400')]); // past two months: one a month
+  assert.ok(readdirSync(backupsDir()).some(f => f.includes('before-restore')));
 });
 
 test('nothing to back up to when iCloud Drive is off and no folder was chosen', async () => {

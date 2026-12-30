@@ -2,7 +2,7 @@
 // reviewed, and the others seemed to vanish yet were refused as "already added".
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -69,6 +69,24 @@ test('without AI, a line no keyword matches goes to Review; a card payment line 
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM discarded WHERE description = 'Visa'").get().n, 1);
 });
 
+test('without AI, a treatment called an adjustment is an expense; a billing adjustment is not', async () => {
+  await finish(add('adj.txt', `Sample Orthodontics
+08/11/2026
+Orthodontic adjustment 140.00
+Chiropractic Adjustment $65.00
+Denture adjustment - 40.00
+Insurance adjustment 30.00
+Adjustment(s): $25.00
+Orthodontic adjustment -20.00
+Orthodontic adjustment (15.00)
+Orthodontic adjustment 10.00 CR
+Orthodontic adjustment discount 5.00
+Total 140.00
+`));
+  assert.deepEqual(expenses().map(e => [e.amount, e.category]), [[140, 'Dental'], [65, 'Medical'], [40, 'Dental']]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM discarded').get().n, 0);
+});
+
 test('a receipt with every line set aside waits in Review until confirmed, and comes back if re-added', async () => {
   setSetting('ai_provider', 'anthropic-api');
   setSetting('anthropic_api_key', 'test-key');
@@ -94,4 +112,31 @@ test('"already added" points to where the receipt is', async () => {
   db.exec("UPDATE expenses SET status = 'rejected'");
   assert.deepEqual(await where(), { view: 'ledger', status: 'rejected', expenseId: id });
   assert.equal(expenses().length, 1);
+});
+
+test('names that differ only in capitals never share a file, on disk or in the backup', async () => {
+  const { runBackup } = await import('../src/lib/backup.js');
+  const { sha256File } = await import('../src/db.js');
+  const a = add('receipt.txt', VISIT);
+  await finish(a);
+  await runBackup({ plain: false });
+  const b = add('RECEIPT.txt', PHARMACY);
+  await finish(b);
+  await runBackup({ plain: false });
+  const file = id => readFileSync(path.join(process.env.HSA_DATA_DIR, 'receipts', db.prepare('SELECT filename FROM receipts WHERE id = ?').get(id).filename), 'utf8');
+  assert.deepEqual([file(a.receiptId), file(b.receiptId)], [VISIT, PHARMACY]);
+  const store = path.join(process.env.HSA_ICLOUD_DIR, 'HSA Tracker', 'Backups', 'receipt files');
+  for (const f of readdirSync(store)) assert.equal(sha256File(readFileSync(path.join(store, f))), path.parse(f).name);
+});
+
+test('a rejected AI key is never kept with the receipt', async () => {
+  const good = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => String(url).startsWith(base) ? good(url, opts) : { ok: false, status: 401, text: async () => '{"message":"Incorrect API key provided: sk-proj-ab***wxyz. Find yours online."}' };
+  setSetting('ai_provider', 'openai-api'); setSetting('openai_api_key', 'sk-proj-abcdwxyz');
+  try {
+    const a = add('a.txt', PHARMACY);
+    await finish(a);
+    assert.match(a.detail, /your key/);
+    assert.doesNotMatch(JSON.stringify([a, expenses()]), /wxyz/);
+  } finally { globalThis.fetch = good; setSetting('openai_api_key', ''); }
 });

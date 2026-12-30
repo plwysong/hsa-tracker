@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>HSA Tracker approval</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    html, body { background: var(--surface); }
+    body { width: 396px; overflow: hidden; }
+    .ask { padding: 16px 18px 18px; }
+    .ask header { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; color: var(--ink-2); -webkit-app-region: drag; user-select: none; }
+    .ask header .logo { width: 26px; height: 26px; border-radius: 7px; background: #2369c0; color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+    .ask header .more { margin-left: auto; font-weight: 400; }
+    .ask h1 { margin: 12px 0 10px; font-size: 19px; line-height: 1.25; overflow-wrap: anywhere; }
+    .lines { max-height: 236px; overflow-y: auto; }
+    .line { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--grid); font-size: 14px; }
+    .line > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .line small { display: block; font-size: 12.5px; color: var(--muted); }
+    .line b { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .files { max-height: 300px; overflow-y: auto; }
+    .files img, .files iframe { display: block; width: 100%; border: 1px solid var(--grid); border-radius: 6px; margin-bottom: 8px; background: #fff; }
+    .files iframe { height: 280px; color-scheme: light; } /* plain-text receipts would otherwise turn white in dark mode */
+    .after { border-top: 1px solid var(--grid); padding: 10px 0 14px; font-size: 13.5px; color: var(--ink-2); }
+    .after p { margin: 0 0 6px; } .after p:last-child { margin: 0; }
+    .after b { color: var(--ink); }
+    .after .error { color: var(--critical); }
+    .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+    .acts button { height: 44px; padding: 0 11px; border: 1px solid var(--baseline); border-radius: 8px; background: var(--surface); color: var(--ink); font: 600 14px system-ui, -apple-system, sans-serif; white-space: nowrap; cursor: pointer; }
+    .acts .yes { flex: 1; background: #2369c0; border-color: #2369c0; color: #fff; }
+    .acts .yes.danger { background: #c23030; border-color: #c23030; }
+    .acts button:disabled { opacity: .55; cursor: default; }
+    .acts button:focus-visible { outline: 3px solid #8fbcf0; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <main class="ask" id="ask" aria-live="polite"></main>
+  <script src="/approve.js"></script>
+</body>
+</html>

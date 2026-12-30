@@ -5,25 +5,25 @@
 // after changes, so a lost or replaced Mac never means lost records:
 //
 //   HSA Tracker/
-//     Backups/HSA-backup-2026-10-23-1142.db   one consistent snapshot each (last 30 kept)
+//     Backups/HSA-backup-2026-10-23-1142.db   one consistent snapshot each (see keepers)
 //     Backups/receipt files/<sha256>.<ext>     every receipt file, stored once
 //     Readable copies/                         receipts named by date and provider, the
 //                                              tax summary PDF and a spreadsheet — usable
 //                                              in Finder without this app
 //
 // API keys and the email password are never written to a backup.
-import { existsSync, mkdirSync, readdirSync, copyFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, copyFileSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
-import { db, RECEIPTS_DIR, getSetting, setSetting, audit, SECRET_KEYS } from '../db.js';
+import { db, RECEIPTS_DIR, getSetting, setSetting, audit, sha256File, SECRET_KEYS } from '../db.js';
 import { ledgerCsv, summaryPdfBuffer } from './exporter.js';
 
 // HSA_ICLOUD_DIR points tests (and test copies of the app) at a stand-in folder,
 // so they never write into the real iCloud Drive.
 const ICLOUD_ROOT = process.env.HSA_ICLOUD_DIR || path.join(os.homedir(), 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
-const KEEP = 30;
+const KEEP = 30, KEEP_DAYS = 60;
 const QUIET_MS = Number(process.env.HSA_BACKUP_QUIET_MS) || 3 * 60 * 1000; // back up once things have been quiet this long…
 const MAX_WAIT_MS = 30 * 60 * 1000; // …or after this long, even if changes keep coming
 const DOWNLOAD_MS = Number(process.env.HSA_DOWNLOAD_MS) || 3 * 60 * 1000; // longest wait for iCloud to hand over one file
@@ -41,6 +41,21 @@ export function backupFolder() {
 const maxAudit = () => db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM audit_log').get().n;
 const stamp = (d = new Date()) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-')
   + '-' + [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
+
+/**
+ * Which backups to keep, given their names newest first: the newest 30, the last one of each
+ * of the newest 60 days, and the last one of every month. So a burst of backups, or an
+ * assistant asking for one over and over, never pushes out the older ones.
+ */
+function keepers(names) {
+  const keep = new Set(names.slice(0, KEEP)), days = new Set(), months = new Set();
+  for (const n of names) {
+    const [, y, m, d] = n.match(SNAPSHOT), day = y + m + d;
+    if (!days.has(day) && days.size < KEEP_DAYS) { days.add(day); keep.add(n); }
+    if (!months.has(y + m)) { months.add(y + m); keep.add(n); }
+  }
+  return keep;
+}
 const storeName = r => r.sha256 ? r.sha256 + path.extname(r.filename) : `file-${r.filename}`;
 
 function countsOf(conn) {
@@ -107,12 +122,16 @@ export async function runBackup({ label = '', plain = getSetting('backup_plain',
     for (const r of db.prepare('SELECT filename, sha256 FROM receipts WHERE filename IS NOT NULL').all()) {
       const from = path.join(RECEIPTS_DIR, r.filename);
       const to = path.join(store, storeName(r));
-      if (existsSync(from) && (!existsSync(to) || statSync(to).size !== statSync(from).size)) placeFile(from, to);
+      if (!existsSync(from) || (existsSync(to) && statSync(to).size === statSync(from).size)) continue;
+      // A stored copy is only ever replaced by the file it was made from.
+      if (existsSync(to) && r.sha256 && sha256File(readFileSync(from)) !== r.sha256) continue;
+      placeFile(from, to);
     }
 
-    // 3. Keep the newest snapshots; safety copies taken before a restore are kept too.
+    // 3. Thin out older snapshots; safety copies taken before a restore are kept too.
     const regular = readdirSync(dir).filter(f => SNAPSHOT.test(f) && !f.includes('-before-restore')).sort().reverse();
-    for (const old of regular.slice(KEEP)) rmSync(path.join(dir, old), { force: true });
+    const keep = keepers(regular);
+    for (const old of regular) if (!keep.has(old)) rmSync(path.join(dir, old), { force: true });
 
     // 4. Readable copies: what a person (or a tax preparer) can open in 20 years.
     if (plain) await writeReadableCopies(folder);
@@ -174,7 +193,8 @@ function writeReadMe(folder) {
 
 Backups/           Complete backups HSA Tracker can restore from (Settings → Backup →
                    Restore, or "Used HSA Tracker before?" on a new Mac). The newest 30
-                   are kept. "receipt files" holds every receipt they need.
+                   are kept, plus one a day for two months and one a month
+                   after that. "receipt files" holds every receipt they need.
 Readable copies/   Your receipts named by date and provider, the tax summary PDF and a
                    spreadsheet of every record — these open without HSA Tracker.
 

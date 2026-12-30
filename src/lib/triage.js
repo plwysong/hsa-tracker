@@ -5,6 +5,9 @@
 //                    engaged automatically whenever an API call fails
 import { getSetting, setSetting, audit } from '../db.js';
 
+// A "wrong key" answer quotes part of the key, and these messages are kept with the receipt.
+const noKeys = s => String(s).replace(/\bsk-[^\s"'\\,]+/g, '(your key)');
+
 const TRIAGE_PROMPT = `You are an HSA (Health Savings Account) eligibility analyst. You will receive the raw extracted text of a receipt, order confirmation, or medical statement. Your job:
 
 1. Identify the merchant/provider name, purchase or service date, and any order/receipt/invoice ID.
@@ -117,7 +120,7 @@ async function runAnthropicApi(prompt, allowModelDiscovery = true) {
       const successor = await resolveModelNotFound('anthropic', model);
       if (successor) return runAnthropicApi(prompt, false);
     }
-    throw new Error(`Anthropic API error ${res.status}: ${body}`);
+    throw new Error(`Anthropic API error ${res.status}: ${noKeys(body)}`);
   }
   const data = await res.json();
   return data.content.map(b => b.text || '').join('');
@@ -146,7 +149,7 @@ async function runOpenAiApi(prompt, allowModelDiscovery = true) {
       const successor = await resolveModelNotFound('openai', model);
       if (successor) return runOpenAiApi(prompt, false);
     }
-    throw new Error(`OpenAI API error ${res.status}: ${body}`);
+    throw new Error(`OpenAI API error ${res.status}: ${noKeys(body)}`);
   }
   const data = await res.json();
   return data.choices?.[0]?.message?.content || '';
@@ -154,13 +157,16 @@ async function runOpenAiApi(prompt, allowModelDiscovery = true) {
 
 // ---------- Provider: offline keyword heuristic ----------
 const ELIGIBLE_PATTERNS = [
+  // Before the others: an "eye exam" isn't dental, and "prescription glasses" aren't a pharmacy item.
   [/contact lens|acuvue|biotrue|opti-?free|renu|dailies/i, 'Vision', 'High', 'Contact lenses / lens care are qualified medical expenses.'],
+  [/glasses|eyeglass|optometr|ophthalmolog|optician|\b(eye|vision|retinal?) (exam|test|check)|lenscrafters|pearle vision|visionworks|warby parker|america's best|eyemart/i, 'Vision', 'High', 'Vision care is a qualified medical expense.'],
   [/prescription|rx\b|pharmacy|copay|co-pay/i, 'Pharmacy', 'High', 'Prescription/pharmacy charges are qualified medical expenses.'],
-  [/dental|dentist|prophylaxis|filling|crown|x-?ray|radiograph|exam|resin|composite|veneer|onlay|inlay|denture|extraction|root canal|periodontal|sealant|fluoride|\bd\d{4}\b/i, 'Dental', 'High', 'Dental treatment is a qualified medical expense (CDT service codes are D-prefixed).'],
-  [/glasses|eyeglass|optometr|ophthalmolog|vision exam|lenscrafters|pearle vision|visionworks|warby parker|america's best|eyemart/i, 'Vision', 'High', 'Vision care is a qualified medical expense.'],
+  [/dental|dentist|orthodont|occlusal|prophylaxis|filling|crown|x-?ray|radiograph|exam|resin|composite|veneer|onlay|inlay|denture|extraction|root canal|periodontal|sealant|fluoride|\bd\d{4}\b/i, 'Dental', 'High', 'Dental treatment is a qualified medical expense (CDT service codes are D-prefixed).'],
   [/ibuprofen|acetaminophen|tylenol|advil|aspirin|antacid|allergy|antihistamine|cold medicine|cough|band-?aid|bandage|gauze|first aid|thermometer|blood pressure|glucose|sunscreen spf|eye drops|artificial tears|systane|lubricant eye|saline/i, 'Pharmacy', 'High', 'OTC medication / medical supplies are qualified medical expenses.'],
-  [/doctor|clinic|hospital|urgent care|lab test|physical therapy|chiropract/i, 'Medical', 'High', 'Medical services are qualified medical expenses.'],
+  [/doctor|clinic|hospital|urgent care|lab test|physical therapy|chiropract|spinal adjustment/i, 'Medical', 'High', 'Medical services are qualified medical expenses.'],
 ];
+// "Adjustment" on a bill is usually a correction, but these are treatments.
+const TREATMENT_ADJUSTMENT = /\b(orthodontic|braces?|aligner|retainer|denture|occlusal|bite|chiropractic|spinal|osteopathic) adjustments?\b/i;
 const SUPPLEMENT_PATTERN = /vitamin|supplement|omega|fish oil|magnesium|zinc|creatine|glycine|theanine|ashwagandha|coq10|probiotic|collagen|nac\b|boron/i;
 
 const KNOWN_MERCHANTS = [
@@ -215,7 +221,10 @@ function keywordTriage(text) {
     if (ld) { itemDate = toIsoDate(ld[1], ld[2], ld[3]); desc = desc.slice(ld[0].length); }
     desc = desc.replace(/^[,;\s]+|[,;\s]+$/g, '');
     if (!desc || desc.length < 3 || amount <= 0) continue;
-    if (/total|subtotal|tax|shipping|payment|acct pmt|\bpmt\b|balance|change|tender|discount|adjustment|\badj\b|credit|savings/i.test(desc)) continue;
+    // Money taken off, e.g. -20.00, (20.00) or 20.00 CR, is a correction whatever it's called.
+    const takenOff = (!/^\s/.test(m[0]) && /[-−(]$/.test(line.slice(0, m.index))) || /^(-|\s?CR\b)/i.test(line.slice(m.index + m[0].length));
+    const label = takenOff ? desc : desc.replace(TREATMENT_ADJUSTMENT, '');
+    if (/total|subtotal|tax|shipping|payment|acct pmt|\bpmt\b|balance|change|tender|discount|adjustment|\badj\b|credit|savings/i.test(label)) continue;
 
     let matched = false;
     for (const [re, category, confidence, rationale] of ELIGIBLE_PATTERNS) {

@@ -240,11 +240,12 @@ async function processJob(job, buffer, meta) {
   const filename = `${stamp} ${safeName(meta.originalName)}`.replace(/(\.[a-z0-9]+)?$/i, m => m || '');
   let finalName = filename;
   let n = 1;
-  while (db.prepare('SELECT 1 FROM receipts WHERE filename = ?').get(finalName)) {
+  // The Mac's disk ignores case: "A.JPG" would overwrite "a.jpg".
+  while (db.prepare('SELECT 1 FROM receipts WHERE filename = ? COLLATE NOCASE').get(finalName) || existsSync(path.join(RECEIPTS_DIR, finalName))) {
     const ext = path.extname(filename);
     finalName = filename.slice(0, filename.length - ext.length) + ` (${++n})` + ext;
   }
-  writeFileSync(path.join(RECEIPTS_DIR, finalName), buffer);
+  writeFileSync(path.join(RECEIPTS_DIR, finalName), buffer, { flag: 'wx' });
 
   // Record the receipt BEFORE extraction, so even an unreadable file shows up in
   // the Receipts tab and rides along in backups — never silently dropped.

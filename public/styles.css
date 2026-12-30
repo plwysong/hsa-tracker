@@ -600,3 +600,10 @@ tr.row-selected td { background: color-mix(in srgb, var(--accent) 9%, transparen
 .set-adv { font-size: 12.5px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--grid); }
 .email-editor { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--grid); }
 .switch:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Settings: AI assistants */
+.as-on { color: var(--good-text); font-weight: 600; }
+.as-setup { padding: 0 0 14px; font-size: 12.5px; color: var(--ink-2); }
+.as-setup pre { margin: 8px 0; padding: 12px; background: color-mix(in srgb, var(--ink) 5%, transparent); border-radius: 8px; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.as-can { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 22px; padding-top: 14px; border-top: 1px solid var(--grid); font-size: 12.5px; color: var(--ink-2); line-height: 1.45; }
+.as-can strong { display: block; color: var(--ink); margin-bottom: 2px; }

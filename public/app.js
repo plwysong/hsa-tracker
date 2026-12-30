@@ -671,7 +671,7 @@ const HELP_QUESTIONS = [
     ['What happens to my HSA when I die?', "If you've named your spouse as beneficiary, it becomes their HSA. For anyone else, it stops being an HSA and its value is usually taxable income to them. Check who you've named with your HSA provider."],
   ]],
   ['Your records', [
-    ['Where are my records kept?', "On this Mac, with a backup in your own iCloud Drive, or another folder if you chose one in Settings. We never see them. If you've turned on AI checking, the text of each receipt is sent to the AI company you chose, using your own key."],
+    ['Where are my records kept?', "On this Mac, with a backup in your own iCloud Drive, or another folder if you chose one in Settings. We never see them. If you've turned on AI checking, the text of each receipt is sent to the AI company you chose, using your own key. If you connect an AI assistant in Settings, whatever it looks up is shared with the company that runs it."],
     ['Do I need to keep paper receipts?', "Usually not. The IRS accepts electronic copies if they're complete and easy to read. Open the copy here and check it before you throw the paper away. For big bills, keeping the paper is a cheap extra backup."],
     ['What if I get a new Mac?', "Install HSA Tracker and sign in to the same iCloud account. The app finds your backup and offers to restore it."],
     ['What if I stop using this app?', "Your receipts are still yours. The backup folder has a Readable copies folder with every receipt, a spreadsheet and a tax summary, which open without the app."],
@@ -1905,6 +1905,7 @@ views.settings = async function () {
       </div>
       <div class="card settings-section" id="ai-section"></div>
       <div class="card settings-section" id="intake-section"></div>
+      <div class="card settings-section" id="assistants-section"></div>
       <div class="card settings-section" id="backup-section"></div>
       ${navigator.userAgent.includes('Electron') ? '' : `
       <div class="card settings-section">
@@ -1928,6 +1929,7 @@ views.settings = async function () {
 
   renderAiSection();
   renderIntakeSection();
+  renderAssistantsSection();
   renderBackupSection();
 
   $('#app-quit')?.addEventListener('click', async () => {
@@ -2107,6 +2109,69 @@ async function renderIntakeSection(showEmail = false) {
   });
 }
 
+// ---- AI assistants: connect the ones on this Mac. "Connected" only shows once one has really reached the app.
+const ASSISTANT_STEPS = {
+  Claude: 'Claude is asking to install HSA Tracker. Click Install there. If you’ve connected it before, just start a new chat.',
+  ChatGPT: 'HSA Tracker was added to ChatGPT. Quit ChatGPT and open it again to finish.',
+  'Grok Build': 'Grok Build is asking to install HSA Tracker. Click Install there. Use a chat that runs on this Mac, not in the cloud.',
+};
+let assistantsTimer = null;
+async function renderAssistantsSection(setupOpen = false) {
+  const el = $('#assistants-section');
+  clearTimeout(assistantsTimer);
+  if (!el) return;
+  const { assistants, setup } = await api('/assistants');
+  const desktop = navigator.userAgent.includes('Electron');
+  const row = a => {
+    const [title, sub, btn] = a.status === 'on' ? [a.name, `<span class="as-on">Connected</span> · last used ${ago(new Date(a.lastUsed).toISOString())}`, `<button class="btn small ghost" data-as="disconnect">Disconnect</button>`]
+      : a.status === 'waiting' ? [`Finish in ${esc(a.name)}`, ASSISTANT_STEPS[a.name] || 'Start a new chat there.', `<button class="btn small ghost" data-as="connect">Try again</button><button class="btn small ghost" data-as="disconnect">Cancel</button>`]
+        : !a.installed ? [a.name, 'Not on this Mac', '']
+          : [a.name, a.other ? 'Disconnected' : a.name === 'Grok Build' ? 'The app on this Mac. Formerly Cursor' : 'The app on this Mac', `<button class="btn small" data-as="connect" ${desktop ? '' : 'disabled'}>Connect</button>`];
+    return `<div class="bk-row" data-name="${esc(a.name)}"><div><div class="lbl">${title === a.name ? esc(title) : title}</div><div class="sub">${sub}</div></div><div class="ctl">${btn}</div></div>`;
+  };
+  el.innerHTML = `
+    <h3>AI assistants</h3>
+    <div class="set-hint" style="margin:0 0 6px">Let an assistant do your HSA paperwork from a chat. You approve anything that changes what counts.</div>
+    ${assistants.map(row).join('')}
+    <div class="bk-row">
+      <div><div class="lbl">Another assistant</div><div class="sub">Any app on this Mac that supports MCP.</div></div>
+      <div class="ctl"><button class="btn small ghost" data-as="setup" aria-expanded="${setupOpen}">${setupOpen ? 'Hide setup' : 'Show setup'}</button></div>
+    </div>
+    ${setupOpen ? `<div class="as-setup"><div class="sub">Paste this into the assistant’s MCP settings.</div><pre>${esc(setup)}</pre><button class="btn small" data-as="copy">Copy</button></div>` : ''}
+    <div class="as-can">
+      <div><strong>Does on its own</strong>Adds receipts, looks things up, fixes details in Review, saves copies, runs a backup</div>
+      <div><strong>Asks you first</strong>Approving, marking as withdrawn, changing approved expenses, adding an expense without a receipt, clearing a duplicate warning, deleting, restoring a backup, changing your HSA date, turning backups off</div>
+      <div><strong>Can’t do</strong>See or change your AI key or passwords</div>
+    </div>
+    <div class="set-hint">Whatever your assistant looks up is shared with the company that runs it. If the AI runs on this Mac, it stays here.<br>
+      Some assistants can also control your screen. Don’t let one control HSA Tracker: it could click Approve for you.</div>`;
+  el.onclick = actionHandler(async ev => {
+    const btn = ev.target.closest('[data-as]'), act = btn?.dataset.as, name = btn?.closest('[data-name]')?.dataset.name;
+    if (!act) return;
+    if (act === 'setup') return renderAssistantsSection(!setupOpen);
+    if (act === 'copy') { await navigator.clipboard.writeText(setup); return toast('Copied'); }
+    btn.disabled = true;
+    try {
+      const r = await api(`/assistants/${act}`, { method: 'POST', body: { name } });
+      if (act === 'disconnect') {
+        toast(r.removed || !ASSISTANT_STEPS[name] ? `${name} is disconnected`
+          : name === 'Claude' ? 'Claude is disconnected. To remove it there too: Claude’s Settings, Extensions, HSA Tracker.' : `${name} is disconnected. You can also remove HSA Tracker in its settings.`, 7000);
+      }
+    } finally { await renderAssistantsSection(setupOpen); }
+  });
+  // While one is being set up, notice when it gets through.
+  if (assistants.some(a => a.status === 'waiting')) {
+    const before = JSON.stringify(assistants.map(a => a.status));
+    const look = async () => {
+      if ($('#assistants-section') !== el) return;
+      const now = await api('/assistants').catch(() => null);
+      if (now && JSON.stringify(now.assistants.map(a => a.status)) !== before) return renderAssistantsSection(setupOpen);
+      assistantsTimer = setTimeout(look, 2000);
+    };
+    assistantsTimer = setTimeout(look, 2000);
+  }
+}
+
 function backupSectionHtml(st) {
   const line = backupLine(st);
   const sw = (key, on, label) => `<button class="switch" role="switch" aria-checked="${on}" aria-label="${label}" data-bk-toggle="${key}"></button>`;
@@ -2126,7 +2191,7 @@ function backupSectionHtml(st) {
     <h3>Backup</h3>
     ${status}
     <div class="bk-row">
-      <div><div class="lbl">Back up automatically</div><div class="sub">After every change. Keeps the last 30.</div></div>
+      <div><div class="lbl">Back up automatically</div><div class="sub">After every change. Keeps the last 30, plus one a day for two months and one a month after that.</div></div>
       <div class="ctl">${sw('auto', st.auto, 'Back up automatically')}</div>
     </div>
     <div class="bk-row">
@@ -2384,6 +2449,14 @@ function renderJobs(jobs) {
 const beat = () => fetch('/api/heartbeat', { method: 'POST' }).catch(() => { });
 beat();
 setInterval(beat, 20000);
+
+// ---------------- Changes approved in the assistant pop-up ----------------
+new BroadcastChannel('hsa-changes').onmessage = () => {
+  refreshBadge();
+  // Redraw only when nothing is open that the user could be typing in.
+  const busy = modalOpen() || !$('#detail-pane').hidden || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  if (!busy && ['review', 'ledger', 'dashboard'].includes(currentView)) views[currentView]();
+};
 
 // ---------------- Boot ----------------
 api('/meta').then(m => { const v = $('#app-version'); if (v && m.version) v.textContent = `v${m.version} · `; }).catch(() => { });

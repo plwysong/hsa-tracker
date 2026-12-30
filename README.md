@@ -85,7 +85,7 @@ To publish a new version: bump `version` in package.json, `npm run installer`, t
 - **Installed app:** `~/Library/Application Support/HSA Tracker/data/` — `hsa.db` (ledger, rationale, audit log, settings) plus `receipts/` (every original file).
 - **Running from source** (`npm start` / `npm run app`): `hsa-tracker/data/` instead.
 
-- **Backups:** `iCloud Drive/HSA Tracker/` by default (Settings → Backup can point it at Dropbox, Google Drive or any folder). `Backups/` holds the last 30 complete snapshots plus every receipt file (stored once each); `Readable copies/` holds receipts named by date and provider, the tax summary PDF and a spreadsheet — usable without the app. API keys and email passwords are never written to a backup. Restore from Settings → Backup, or from the welcome screen on a new Mac.
+- **Backups:** `iCloud Drive/HSA Tracker/` by default (Settings → Backup can point it at Dropbox, Google Drive or any folder). `Backups/` holds complete snapshots (the last 30, plus one a day for two months and one a month after that) and every receipt file (stored once each); `Readable copies/` holds receipts named by date and provider, the tax summary PDF and a spreadsheet — usable without the app. API keys and email passwords are never written to a backup. Restore from Settings → Backup, or from the welcome screen on a new Mac.
 
 `data/` is `.gitignore`d, so sharing this repo never shares your records.
 

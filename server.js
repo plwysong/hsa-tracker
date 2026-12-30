@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import './src/db.js';
 import { api } from './src/routes/api.js';
+import { assistant } from './src/routes/assistant.js';
+import { guard, writeAssistantFile } from './src/lib/lock.js';
 import { restartEmailPolling } from './src/lib/email.js';
 import { listJobs } from './src/lib/ingest.js';
 import { startBackupSchedule } from './src/lib/backup.js';
@@ -27,6 +29,11 @@ app.use((req, res, next) => {
   next();
 });
 
+// Only the app may show its own pages inside a page: another site could put the approval
+// pop-up under something else and borrow the user's click.
+app.use((req, res, next) => { res.setHeader('Content-Security-Policy', "frame-ancestors 'self'"); next(); });
+
+app.use('/api', guard); // before anything reads the request
 app.use(express.json({ limit: '5mb' }));
 
 // Regular-app lifecycle: the dashboard page sends a heartbeat while open; once
@@ -49,6 +56,7 @@ if (!process.env.HSA_NO_AUTOEXIT) {
 
 // Local-only by default: bind to localhost so nothing is exposed to the network.
 app.use('/api', api);
+app.use('/api', assistant);
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Final safety net: body-parser and multer errors (bad JSON, too many files,
@@ -69,6 +77,7 @@ startBackupSchedule();
 startInboxWatcher();
 
 const server = app.listen(PORT, '127.0.0.1', () => {
+  writeAssistantFile(server.address().port);
   console.log(`\n  HSA Tracker running → http://localhost:${PORT}\n`);
 });
 server.on('error', err => {

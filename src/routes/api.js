@@ -27,14 +27,14 @@ const wrap = fn => async (req, res) => {
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const isValidDate = d => {
+export const isValidDate = d => {
   const s = String(d);
   if (!DATE_RE.test(s)) return false;
   const [y, m, day] = s.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, day));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === day;
 };
-const isValidAmount = a => Number.isFinite(Number(a)) && Number(a) > 0;
+export const isValidAmount = a => Number.isFinite(Number(a)) && Number(a) > 0;
 
 // ---------- App meta ----------
 import { readFileSync } from 'node:fs';
@@ -149,7 +149,7 @@ const pairKey = (x, y) => (x < y ? [x, y] : [y, x]);
 const isDismissed = (x, y) => !!db.prepare('SELECT 1 FROM not_duplicates WHERE a = ? AND b = ?').get(...pairKey(x, y));
 
 /** Possible duplicates for one expense-shaped object ({id?, date, amount, provider, receipt_id}). */
-function duplicatesOf(e) {
+export function duplicatesOf(e) {
   return db.prepare(`
     SELECT id, date, provider, description, amount, status, receipt_id FROM expenses
     WHERE status IN ${LIVE} AND date = ? AND ROUND(amount, 2) = ROUND(?, 2) AND id != ?
@@ -258,10 +258,16 @@ api.post('/expenses', wrap((req, res) => {
   res.json({ id: Number(r.lastInsertRowid) });
 }));
 
+// An assistant changes items in Review without asking. If the user approves one in that
+// same moment, the change must not land on it.
+const approvedAmong = ids => ids.some(id => db.prepare("SELECT 1 FROM expenses WHERE id = ? AND status = 'approved'").get(id));
+const approvedMeanwhile = res => res.status(409).json({ error: 'This was just approved, so nothing was changed. Look it up again.' });
+
 api.patch('/expenses/:id', wrap((req, res) => {
   const allowed = ['date', 'provider', 'category', 'description', 'amount', 'payment_method', 'notes', 'order_ref', 'confidence'];
   if ('date' in req.body && !isValidDate(req.body.date)) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
   if ('amount' in req.body && !isValidAmount(req.body.amount)) return res.status(400).json({ error: 'amount must be a positive number' });
+  if (req.body.unless_approved && approvedAmong([req.params.id])) return approvedMeanwhile(res);
   const sets = [], params = [];
   for (const k of allowed) {
     if (k in req.body) { sets.push(`${k} = ?`); params.push(k === 'amount' ? cents(req.body[k]) : req.body[k]); }
@@ -353,6 +359,7 @@ api.post('/expenses/bulk', wrap((req, res) => {
   if (!Array.isArray(ids) || !ids.length || !ACTIONS.includes(action)) {
     return res.status(400).json({ error: `ids array and action (${ACTIONS.join('|')}) required` });
   }
+  if (req.body.unless_approved && approvedAmong(ids)) return approvedMeanwhile(res);
   if (action === 'category' && !category) return res.status(400).json({ error: 'category required' });
   const early = action === 'approve' ? predating(ids) : [];
   if (early.length && !PRE_HSA.includes(req.body.pre_hsa)) return beforeEstablished(res, establishedDate(), early.length, ids.length);
@@ -443,6 +450,10 @@ api.get('/receipts/:id/file', wrap((req, res) => {
   const p = path.join(RECEIPTS_DIR, r.filename);
   if (!existsSync(p)) return res.status(404).json({ error: 'Receipt file missing on disk' });
   if (r.mime) res.type(r.mime);
+  // A saved web page or email is a receipt too, and shown inside the app its scripts could act
+  // as the user. The sandbox stops them. (PDFs open in the browser's own viewer, which needs none.)
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (r.mime !== 'application/pdf') res.setHeader('Content-Security-Policy', "sandbox; frame-ancestors 'self'");
   const download = req.query.download === '1';
   res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${encodeURIComponent(r.original_name || r.filename)}"`);
   res.sendFile(p);
@@ -477,7 +488,8 @@ api.delete('/receipts/:id', wrap((req, res) => {
     db.exec('ROLLBACK');
     throw err;
   }
-  if (r.filename) {
+  // Two receipts could share one file before v2.3 (names differing only in case): leave it for the other.
+  if (r.filename && !db.prepare('SELECT 1 FROM receipts WHERE filename = ? COLLATE NOCASE').get(r.filename)) {
     const p = path.join(RECEIPTS_DIR, r.filename);
     if (existsSync(p)) unlinkSync(p);
   }
@@ -585,7 +597,7 @@ api.get('/audit', wrap((req, res) => {
 
 // ---------- Settings ----------
 const SETTING_KEYS = ['ai_provider', 'anthropic_api_key', 'openai_api_key', 'email_enabled', 'email_host', 'email_port', 'email_user', 'email_password', 'email_poll_minutes', 'categories', 'hsa_established', 'tax_rate', 'next_steps_hidden'];
-const TAX_RATES = [10, 12, 22, 24, 32, 35, 37]; // federal brackets offered on Home
+export const TAX_RATES = [10, 12, 22, 24, 32, 35, 37]; // federal brackets offered on Home
 
 api.get('/settings', wrap((req, res) => {
   const out = {};
