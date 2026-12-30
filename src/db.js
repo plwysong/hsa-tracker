@@ -105,6 +105,16 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
 `);
 
+/**
+ * Marks an expense as paid with the HSA card, or not. On, it's paid back as of its own
+ * date, so it never adds to what can still be taken out. Works before approval too.
+ */
+export function setHsaCard(id, on) {
+  return db.prepare(on
+    ? "UPDATE expenses SET hsa_card = 1, reimbursed = 1, date_reimbursed = date, updated_at = datetime('now') WHERE id = ? AND hsa_card = 0"
+    : "UPDATE expenses SET hsa_card = 0, reimbursed = 0, date_reimbursed = NULL, updated_at = datetime('now') WHERE id = ? AND hsa_card = 1").run(id).changes;
+}
+
 /** Settings that are secrets: never sent to the UI and never written to a backup. */
 export const SECRET_KEYS = ['anthropic_api_key', 'openai_api_key', 'email_password'];
 
@@ -195,6 +205,8 @@ function addColumn(table, column, definition) {
 addColumn('expenses', 'pre_hsa_override', 'INTEGER DEFAULT 0');
 // Migration: what a line cost before a document-level discount was spread across it.
 addColumn('expenses', 'list_amount', 'REAL');
+// Paid straight from the HSA with its card: already paid back, on the day of the expense.
+addColumn('expenses', 'hsa_card', 'INTEGER DEFAULT 0');
 // Migration: which engine judged the line ('keywords' / 'keywords-fallback' mean no AI
 // looked at it). Empty on rows from older versions and on rows the user created.
 addColumn('expenses', 'triage_engine', 'TEXT');

@@ -3,7 +3,7 @@
 // Runs async with an in-memory job tracker so the UI can show live progress.
 import { writeFileSync, readFileSync, unlinkSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { db, RECEIPTS_DIR, sha256File, audit, localToday, cents } from '../db.js';
+import { setHsaCard, db, RECEIPTS_DIR, sha256File, audit, localToday, cents } from '../db.js';
 import { extractText } from './extract.js';
 import { triageReceipt } from './triage.js';
 import { allocateDiscount, recordDocument, linkPayments } from './payments.js';
@@ -95,6 +95,8 @@ export function retriageReceipt(receiptId) {
     // Replace this receipt's previous *pending* candidates and discards so re-runs don't stack
     // duplicates. Rows the user created themselves (manual adds, re-queued discards) are kept —
     // a re-triage must never wipe an explicit user decision.
+    // The lines are replaced, but how the receipt was paid was the user's answer: keep it.
+    job.hsaCard = !!db.prepare('SELECT 1 FROM expenses WHERE receipt_id = ? AND hsa_card = 1').get(receiptId);
     db.prepare("DELETE FROM expenses WHERE receipt_id = ? AND status = 'pending_review' AND source_type != 'manual'").run(receiptId);
     db.prepare('DELETE FROM discarded WHERE receipt_id = ?').run(receiptId);
     // Any expense the user already touched — approved, rejected, or a manual row
@@ -173,10 +175,11 @@ function insertTriageResults(job, receiptId, triage, sourceType) {
       insDiscarded.run(receiptId, item.description, item.amount, item.rationale || 'Not HSA-eligible.');
       job.discarded++;
     } else {
-      insExpense.run(item.date || docDate, triage.provider || 'Unknown', item.category || 'Other',
+      const added = insExpense.run(item.date || docDate, triage.provider || 'Unknown', item.category || 'Other',
         item.description, cents(item.amount), triage.payment_method || null,
         item.confidence || 'Low', item.rationale || '', sourceType, receiptId,
         triage.order_ref ? String(triage.order_ref) : null, item.list_amount ?? null, triage.ai_provider || null);
+      if (job.hsaCard) setHsaCard(added.lastInsertRowid, true);
       job.queued++;
     }
   }

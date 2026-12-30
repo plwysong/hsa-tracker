@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import { existsSync, unlinkSync } from 'node:fs';
-import { db, RECEIPTS_DIR, getSetting, setSetting, audit, establishedDate, countsSql, recordOnlySql, localToday, cents, SECRET_KEYS } from '../db.js';
+import { setHsaCard, db, RECEIPTS_DIR, getSetting, setSetting, audit, establishedDate, countsSql, recordOnlySql, localToday, cents, SECRET_KEYS } from '../db.js';
 import { runBackup, listBackups, restoreBackup, backupStatus, backupFolder, icloudFolder } from '../lib/backup.js';
 import { intakeStatus, inboxFolder, scanInbox, syncPrintEntry } from '../lib/inbox.js';
 import { ingestDocument, retriageReceipt, listJobs, clearFinishedJobs } from '../lib/ingest.js';
@@ -188,7 +188,7 @@ function dismissDuplicates(id, others) {
 }
 const possibleDuplicate = (res, matches) => res.status(409).json({
   code: 'possible_duplicate', matches,
-  error: 'This looks like an expense already in your expenses — same date, amount and provider.',
+  error: 'This looks like one already in your expenses — same date, amount and provider.',
 });
 
 // ---------- Expenses ----------
@@ -253,6 +253,7 @@ api.post('/expenses', wrap((req, res) => {
   `).run(date, provider || '', category || 'Other', description, cents(amount), payment_method || null,
     receipt_id || null, order_ref || null, notes || null, new Date().toISOString(), before && req.body.pre_hsa === 'count' ? 1 : 0);
   if (dups.length) dismissDuplicates(r.lastInsertRowid, dups.map(d => d.id));
+  if (req.body.hsa_card) setHsaCard(r.lastInsertRowid, true);
   audit('manual_add', { id: Number(r.lastInsertRowid), description, amount, ...(before && { before_established: est, pre_hsa: req.body.pre_hsa }), ...(dups.length && { not_duplicate_of: dups.map(d => d.id) }) });
   res.json({ id: Number(r.lastInsertRowid) });
 }));
@@ -265,10 +266,13 @@ api.patch('/expenses/:id', wrap((req, res) => {
   for (const k of allowed) {
     if (k in req.body) { sets.push(`${k} = ?`); params.push(k === 'amount' ? cents(req.body[k]) : req.body[k]); }
   }
-  if (!sets.length) return res.status(400).json({ error: 'No editable fields provided' });
+  if (!sets.length && !('hsa_card' in req.body)) return res.status(400).json({ error: 'No editable fields provided' });
   sets.push("updated_at = datetime('now')");
   params.push(req.params.id);
   db.prepare(`UPDATE expenses SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  if ('hsa_card' in req.body) setHsaCard(req.params.id, !!req.body.hsa_card);
+  // A card payment left the HSA on the day of the expense, so a corrected date moves both.
+  if ('date' in req.body) db.prepare('UPDATE expenses SET date_reimbursed = date WHERE id = ? AND hsa_card = 1').run(req.params.id);
   audit('edit', { id: Number(req.params.id), fields: Object.keys(req.body) });
   res.json({ ok: true });
 }));
@@ -287,7 +291,7 @@ function predating(ids) {
 }
 const beforeEstablished = (res, est, count, total) => res.status(409).json({
   code: 'before_established', established: est, count, total,
-  error: `${total === 1 ? 'This expense is' : `${count} of ${total} expenses ${count === 1 ? 'is' : 'are'}`} dated before your HSA was established (${est}).`,
+  error: `${total === 1 ? 'This expense is' : `${count} of ${total} expenses ${count === 1 ? 'is' : 'are'}`} dated before your HSA was opened (${est}).`,
 });
 
 function decide(id, status, override = false) {
@@ -323,7 +327,7 @@ api.post('/expenses/:id/pre-hsa', wrap((req, res) => {
   const row = db.prepare('SELECT status FROM expenses WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (row.status !== 'approved' || !predating([Number(req.params.id)]).length) {
-    return res.status(400).json({ error: 'Only approved expenses dated before your HSA was established can be switched' });
+    return res.status(400).json({ error: 'Only approved expenses dated before your HSA was opened can be switched' });
   }
   const count = !!req.body?.count;
   db.prepare("UPDATE expenses SET pre_hsa_override = ?, updated_at = datetime('now') WHERE id = ?").run(count ? 1 : 0, req.params.id);
@@ -345,7 +349,7 @@ api.post('/expenses/:id/reopen', wrap((req, res) => {
 
 api.post('/expenses/bulk', wrap((req, res) => {
   const { ids, action, date_reimbursed, category } = req.body;
-  const ACTIONS = ['approve', 'reject', 'reopen', 'reimburse', 'unreimburse', 'delete', 'category'];
+  const ACTIONS = ['approve', 'reject', 'reopen', 'reimburse', 'unreimburse', 'delete', 'category', 'hsa_card'];
   if (!Array.isArray(ids) || !ids.length || !ACTIONS.includes(action)) {
     return res.status(400).json({ error: `ids array and action (${ACTIONS.join('|')}) required` });
   }
@@ -368,11 +372,12 @@ api.post('/expenses/bulk', wrap((req, res) => {
     else if (action === 'reject') affected += decide(id, 'rejected');
     else if (action === 'reopen') affected += decide(id, 'pending_review');
     else if (action === 'reimburse') affected += db.prepare("UPDATE expenses SET reimbursed = 1, date_reimbursed = ?, updated_at = datetime('now') WHERE id = ? AND status = 'approved'").run(date_reimbursed || localToday(), id).changes;
-    else if (action === 'unreimburse') affected += db.prepare("UPDATE expenses SET reimbursed = 0, date_reimbursed = NULL, updated_at = datetime('now') WHERE id = ?").run(id).changes;
+    else if (action === 'hsa_card') affected += setHsaCard(id, !!req.body.on);
+    else if (action === 'unreimburse') affected += db.prepare("UPDATE expenses SET hsa_card = 0, reimbursed = 0, date_reimbursed = NULL, updated_at = datetime('now') WHERE id = ?").run(id).changes;
     else if (action === 'delete') affected += db.prepare('DELETE FROM expenses WHERE id = ?').run(id).changes;
     else if (action === 'category') affected += db.prepare("UPDATE expenses SET category = ?, updated_at = datetime('now') WHERE id = ?").run(category, id).changes;
   }
-  audit('bulk_' + action, { count: affected, ids, date_reimbursed, category, ...(early.length && { before_established: establishedDate(), pre_hsa: req.body.pre_hsa, pre_hsa_ids: early }) });
+  audit('bulk_' + action, { count: affected, ids, date_reimbursed, category, ...(action === 'hsa_card' && { on: !!req.body.on }), ...(early.length && { before_established: establishedDate(), pre_hsa: req.body.pre_hsa, pre_hsa_ids: early }) });
   res.json({ ok: true, count: affected });
 }));
 
@@ -381,9 +386,9 @@ api.post('/expenses/:id/reimburse', wrap((req, res) => {
   const row = db.prepare('SELECT status FROM expenses WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (reimbursed && row.status !== 'approved') {
-    return res.status(400).json({ error: 'Only approved expenses can be marked reimbursed' });
+    return res.status(400).json({ error: 'Only approved expenses can be marked paid back' });
   }
-  db.prepare("UPDATE expenses SET reimbursed = ?, date_reimbursed = ?, updated_at = datetime('now') WHERE id = ?")
+  db.prepare("UPDATE expenses SET hsa_card = 0, reimbursed = ?, date_reimbursed = ?, updated_at = datetime('now') WHERE id = ?")
     .run(reimbursed ? 1 : 0, reimbursed ? (date_reimbursed || localToday()) : null, req.params.id);
   audit('reimburse', { id: Number(req.params.id), reimbursed: !!reimbursed });
   res.json({ ok: true });
@@ -579,7 +584,8 @@ api.get('/audit', wrap((req, res) => {
 }));
 
 // ---------- Settings ----------
-const SETTING_KEYS = ['ai_provider', 'anthropic_api_key', 'openai_api_key', 'email_enabled', 'email_host', 'email_port', 'email_user', 'email_password', 'email_poll_minutes', 'categories', 'hsa_established'];
+const SETTING_KEYS = ['ai_provider', 'anthropic_api_key', 'openai_api_key', 'email_enabled', 'email_host', 'email_port', 'email_user', 'email_password', 'email_poll_minutes', 'categories', 'hsa_established', 'tax_rate', 'next_steps_hidden'];
+const TAX_RATES = [10, 12, 22, 24, 32, 35, 37]; // federal brackets offered on Home
 
 api.get('/settings', wrap((req, res) => {
   const out = {};
@@ -596,6 +602,9 @@ api.put('/settings', wrap((req, res) => {
   }
   if (req.body.hsa_established && !isValidDate(req.body.hsa_established)) {
     return res.status(400).json({ error: 'hsa_established must be YYYY-MM-DD' });
+  }
+  if (req.body.tax_rate && !TAX_RATES.includes(req.body.tax_rate)) {
+    return res.status(400).json({ error: `tax_rate must be one of: ${TAX_RATES.join(', ')}` });
   }
   for (const k of SETTING_KEYS) {
     if (!(k in req.body)) continue;

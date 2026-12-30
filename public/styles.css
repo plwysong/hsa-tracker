@@ -135,13 +135,25 @@ button { font: inherit; cursor: pointer; }
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); box-shadow: var(--shadow);
 }
-.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 20px; }
-@media (max-width: 1100px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
-.kpi { padding: 16px 18px; }
-.kpi .label { font-size: 12.5px; color: var(--ink-2); font-weight: 500; }
-.kpi .value { font-size: 27px; font-weight: 650; margin-top: 4px; letter-spacing: -0.01em; }
-.kpi.hero .value { font-size: 34px; color: var(--accent); }
-.kpi .hint { font-size: 12px; color: var(--muted); margin-top: 3px; }
+/* Home: the tax-free amount and what it saves */
+.home-top { display: grid; grid-template-columns: 1.7fr 1fr; gap: 14px; margin-bottom: 20px; }
+@media (max-width: 900px) { .home-top { grid-template-columns: 1fr; } }
+.home-top .card { padding: 20px 22px; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.home-top h2 { margin: 0; font-size: 15px; }
+.home-top p { margin: 0; color: var(--ink-2); font-size: 13.5px; }
+.home-top small { font-size: 12px; color: var(--muted); }
+.home-balance .amount { font-size: 44px; line-height: 1.15; font-weight: 650; letter-spacing: -.02em; color: var(--accent); }
+.home-balance #dash-withdraw { margin-top: auto; padding-top: 6px; font-weight: 600; font-size: 13px; }
+.home-top .home-records { font-size: 12.5px; }
+.home-saved .saved { font-size: 30px; line-height: 1.2; font-weight: 650; letter-spacing: -.01em; color: var(--good-text); }
+.home-saved .rate { font-size: 13px; font-weight: 600; margin-top: 4px; }
+.home-saved .rate select { margin-left: 6px; }
+.next-steps { padding: 18px 22px; margin-bottom: 20px; }
+.next-steps h2 { margin: 0; font-size: 16px; flex: 1; }
+.next-steps .ns-head { display: flex; align-items: center; gap: 10px; }
+.next-steps p { margin: 3px 0 0; font-size: 13px; color: var(--ink-2); }
+.next-steps ol { margin: 14px 0; padding: 0; list-style-position: inside; display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 24px; }
+@media (max-width: 1000px) { .next-steps ol { grid-template-columns: 1fr 1fr; } }
 
 .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 20px; align-items: start; }
 @media (max-width: 900px) { .charts { grid-template-columns: 1fr; } }
@@ -176,6 +188,13 @@ button { font: inherit; cursor: pointer; }
 .group-head .g-actions { margin-left: auto; display: flex; gap: 6px; }
 .item { display: flex; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--grid); align-items: flex-start; }
 .item:last-child { border-bottom: none; }
+.hsa-card { display: flex; align-items: flex-start; gap: 8px; width: fit-content; font-size: 13px; cursor: pointer; }
+.hsa-card input { margin: 2px 0 0; width: auto; accent-color: var(--accent); }
+.hsa-card small { display: block; font-size: 12px; color: var(--muted); }
+.group > .hsa-card { margin: 8px 14px; }
+.drawer-body > .hsa-card, .modal .hsa-card { margin: 14px 0; }
+.modal label.hsa-card { display: flex; font-size: 13px; font-weight: 500; color: var(--ink); }
+.modal .hsa-card input[type="checkbox"] { width: auto; margin: 2px 0 0; padding: 0; }
 .item input[type="checkbox"] { margin-top: 4px; accent-color: var(--accent); }
 .item .body { flex: 1; min-width: 0; }
 .item .desc { font-weight: 600; }
@@ -203,7 +222,6 @@ button { font: inherit; cursor: pointer; }
 .chip.pre-hsa { white-space: nowrap; color: var(--critical); background: color-mix(in srgb, var(--critical) 11%, transparent); }
 .chip.pre-hsa.record { color: var(--ink-2); background: transparent; border-color: var(--border); }
 .chip.pre-hsa.counted { color: color-mix(in srgb, var(--warning) 55%, var(--ink)); background: color-mix(in srgb, var(--warning) 15%, transparent); }
-.kpi .pre-hsa-hint { margin-top: 6px; }
 .chip.dup { white-space: nowrap; color: color-mix(in srgb, var(--warning) 55%, var(--ink)); background: color-mix(in srgb, var(--warning) 15%, transparent); }
 .pre-hsa-note.info { border-color: var(--border); background: color-mix(in srgb, var(--ink) 3%, transparent); }
 .pre-hsa-note.dup { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); background: color-mix(in srgb, var(--warning) 7%, transparent); }
@@ -455,10 +473,76 @@ tr.row-selected td { background: color-mix(in srgb, var(--accent) 9%, transparen
 }
 @media (max-width: 520px) { .detail-pane { width: 100vw; } }
 
-/* First-run welcome (dashboard with no data yet) */
-.welcome { text-align: center; padding: 56px 24px; }
-.welcome h2 { margin: 0 0 8px; font-size: 19px; }
-.welcome p { color: var(--ink-2); font-size: 13.5px; max-width: 440px; margin: 0 auto 18px; }
+/* First-run Home, "How HSAs work" and "Set up an HSA" */
+.intro { display: flex; flex-direction: column; gap: 16px; max-width: 1000px; }
+.intro > .card, .intro-ways > .card, .intro-key { padding: 22px 24px; }
+.intro h2 { margin: 0; font-size: 16px; line-height: 1.3; }
+.intro p { margin: 4px 0 0; color: var(--ink-2); max-width: 84ch; text-wrap: pretty; }
+.intro-hero h2 { font-size: 28px; line-height: 1.2; letter-spacing: -.015em; max-width: 26ch; }
+.intro-hero p { font-size: 15px; margin: 12px 0 16px; }
+.intro-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px; }
+.intro-restore h2 { margin-bottom: 10px; }
+.intro-ways { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.intro-ways .card { display: flex; flex-direction: column; gap: 6px; }
+.intro-ways h2 { font-size: 19px; }
+.intro-ways strong { margin-top: auto; padding-top: 6px; }
+.intro .tag { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.intro .pick { border: 2px solid var(--accent); }
+.intro .pick .tag { color: var(--accent); }
+.intro-total { font-size: 25px; font-weight: 650; letter-spacing: -.01em; margin: 14px 0 8px; }
+.intro-bar { display: flex; gap: 2px; height: 38px; border-radius: 8px; overflow: hidden; }
+.intro-bar span:first-child { flex: 60; background: var(--accent); }
+.intro-bar span:last-child { flex: 98; background: color-mix(in srgb, var(--accent) 45%, var(--surface)); }
+.intro-split { display: grid; grid-template-columns: 60fr 98fr; gap: 2px; margin-top: 8px; }
+.intro-split > div { padding-right: 18px; }
+.intro .intro-more { margin-top: 14px; }
+.intro-more strong { color: var(--ink); }
+.intro-note { font-size: 12.5px; color: var(--muted); margin-top: 14px; }
+.intro-key { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-radius: var(--radius); }
+.intro-key h2 { font-size: 19px; }
+.intro-facts { padding: 4px 24px; }
+.intro-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 30px; margin-top: 14px; }
+.intro-cols p, .intro-split p { font-size: 13px; }
+.intro-cols .big { font-size: 19px; font-weight: 650; color: var(--good-text); margin-top: 2px; }
+.setup { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 20px; }
+.setup > li { display: flex; gap: 14px; }
+.setup > li > div { flex: 1; min-width: 0; padding-top: 3px; }
+.setup h2 { font-size: 15px; }
+.setup p strong { color: var(--ink); }
+.setup .n { flex-shrink: 0; width: 28px; height: 28px; border-radius: 99px; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.routes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+.routes > div { border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; }
+.routes h3 { margin: 0; font-size: 14px; }
+.routes p { font-size: 13px; margin: 0; }
+.routes ol { margin: 8px 0; padding-left: 20px; }
+.routes ol li { margin-top: 4px; }
+
+/* Help */
+.help h2 { font-size: 17px; }
+.guide, .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 36px; margin-top: 18px; }
+.guide h3 { margin: 0 0 6px; font-size: 14.5px; }
+.guide > div { border-radius: 8px; outline: none; }
+.guide > .here { box-shadow: 0 0 0 10px color-mix(in srgb, var(--accent) 12%, var(--surface)); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.guide ol, .guide ul { margin: 0; padding-left: 20px; color: var(--ink-2); }
+.guide li + li { margin-top: 5px; }
+.guide strong, .questions p strong { color: var(--ink); }
+.door { display: flex; flex-direction: column; text-decoration: none; }
+.door strong { font-size: 16px; margin: 0; padding: 0; color: var(--accent); }
+.door span { color: var(--ink-2); }
+.door:hover { border-color: var(--accent); }
+.rules { gap: 14px 36px; }
+.rule { display: flex; gap: 10px; }
+.rule svg { flex-shrink: 0; margin-top: 2px; }
+.rule.ok svg { color: var(--good-text); }
+.rule.no svg { color: var(--critical); }
+.rule p { margin: 0; font-size: 13px; }
+.intro > .questions { padding-bottom: 8px; }
+.questions h2 { margin-bottom: 10px; }
+.questions details { border-top: 1px solid var(--grid); padding: 11px 0; }
+.questions summary { font-weight: 600; cursor: pointer; }
+.questions details p { padding-left: 17px; }
+@media (max-width: 900px) { .guide, .rules { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .intro-ways, .intro-split, .intro-cols, .routes { grid-template-columns: 1fr; gap: 14px; } }
 
 .req { color: var(--critical); font-weight: 700; }
 .job .job-show { margin-left: auto; flex-shrink: 0; }
@@ -498,12 +582,8 @@ tr.row-selected td { background: color-mix(in srgb, var(--accent) 9%, transparen
 .bk-list label:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .bk-list input { width: auto; margin-top: 2px; }
 .bk-list .muted { font-size: 12px; font-weight: 400; display: block; }
-.welcome2 { max-width: 760px; margin: 18px auto 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.welcome2 .welcome { text-align: left; padding: 26px 24px; }
-.welcome2 .welcome p { margin: 0 0 16px; max-width: none; }
 .found { border: 1px solid color-mix(in srgb, var(--good) 35%, var(--border)); background: color-mix(in srgb, var(--good) 7%, transparent); border-radius: 10px; padding: 10px 12px; font-size: 13px; margin: 0 0 14px; line-height: 1.5; }
 .found strong { display: block; }
-@media (max-width: 760px) { .welcome2 { grid-template-columns: 1fr; } }
 
 /* ---------- Settings ---------- */
 .settings-section h3 { margin-bottom: 10px; }
