@@ -343,6 +343,7 @@ tfoot td { font-weight: 700; border-top: 1px solid var(--baseline); }
 .muted { color: var(--muted); }
 .good-text { color: var(--good-text); }
 .warn-text { color: color-mix(in srgb, var(--warning) 55%, var(--ink)); }
+.set-aside-line { font-size: 12.5px; line-height: 1.5; margin-top: 6px; }
 .bad-text { color: var(--critical); }
 
 
@@ -460,6 +461,7 @@ tr.row-selected td { background: color-mix(in srgb, var(--accent) 9%, transparen
 .welcome p { color: var(--ink-2); font-size: 13.5px; max-width: 440px; margin: 0 auto 18px; }
 
 .req { color: var(--critical); font-weight: 700; }
+.job .job-show { margin-left: auto; flex-shrink: 0; }
 .job .job-dismiss { margin-left: auto; flex-shrink: 0; }
 .empty .big .bicon { width: 34px; height: 34px; color: var(--good-text); }
 

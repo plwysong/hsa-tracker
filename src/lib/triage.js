@@ -229,10 +229,13 @@ function keywordTriage(text) {
       items.push({ description: desc, amount, date: itemDate, category: 'Other', verdict: 'needs_judgment', confidence: 'Low', rationale: "General wellness supplement — needs a doctor's Letter of Medical Necessity for a diagnosed condition to qualify (IRS Pub 502). (keyword match — no AI provider configured)" });
       matched = true;
     }
-    // No silent misses: lines with an amount but no keyword go to the Discarded
-    // log so they stay auditable and re-queueable instead of vanishing.
-    if (!matched) {
-      items.push({ description: desc, amount, date: itemDate, category: 'Other', verdict: 'not_eligible', confidence: 'Low', rationale: 'No medical keyword matched (offline mode). If this is actually a medical expense, send it back to Review, or re-check the receipt with an AI engine.' });
+    // Not recognizing a line isn't a reason to rule it out ("Office visit" matches no
+    // keyword), so the user decides. Lines that look like a payment rather than a
+    // purchase are set aside, still auditable and re-queueable.
+    if (!matched && PAYMENT_LINE.test(desc)) {
+      items.push({ description: desc, amount, date: itemDate, category: 'Other', verdict: 'not_eligible', confidence: 'Low', rationale: 'Looks like a payment, not a purchase (offline mode). If this is actually a medical expense, send it back to Review.' });
+    } else if (!matched) {
+      items.push({ description: desc, amount, date: itemDate, category: 'Other', verdict: 'needs_judgment', confidence: 'Low', rationale: "Keyword matching didn't recognize this item, so its eligibility wasn't judged — check it against the receipt. (keyword match — no AI provider configured)" });
     }
   }
   // A card-terminal slip lists no purchases, only a charge: record it as proof of
@@ -253,6 +256,7 @@ function keywordTriage(text) {
     items,
   };
 }
+const PAYMENT_LINE = /\b(visa|master ?card|amex|american express|discover|debit|cash|card|amount|due|paid|refund|deposit|coupon|method|contactless|chip)\b/i;
 const PAYMENT_SLIP = /card sale|auth(?:orization)?\s*(?:id|code|#)|approval\s*(?:code|#)|contactless|chip read|\bAID:\s*A0/i;
 
 /**

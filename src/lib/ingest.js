@@ -24,6 +24,10 @@ export function clearFinishedJobs({ id = null, includeErrors = false } = {}) {
   }
 }
 
+const ACTIVE = ['queued', 'extracting', 'triaging'];
+/** The job reading this receipt right now, if any. Two at once would record its lines twice. */
+const activeJobFor = (receiptId, except) => [...jobs.values()].find(j => j !== except && j.receiptId === receiptId && ACTIVE.includes(j.status));
+
 function safeName(name) {
   return name.replace(/[^\w.\- ']/g, '_').slice(0, 180);
 }
@@ -61,6 +65,8 @@ export function ingestDocument(buffer, meta) {
 export function retriageReceipt(receiptId) {
   const receipt = db.prepare('SELECT * FROM receipts WHERE id = ?').get(receiptId);
   if (!receipt) throw new Error('Receipt not found');
+  const running = activeJobFor(receiptId);
+  if (running) return running;
 
   const job = {
     id: ++jobCounter,
@@ -179,6 +185,25 @@ function insertTriageResults(job, receiptId, triage, sourceType) {
   job.linkedPayment = linkPayments(receiptId).length > 0;
 }
 
+/**
+ * Where an already-added file is now, so "already added" can say so and link to it.
+ * A file nothing was added from goes back to Review: adding it again means the user
+ * is looking for it.
+ */
+function whereIsIt(receiptId) {
+  const r = db.prepare('SELECT payment_for FROM receipts WHERE id = ?').get(receiptId);
+  const find = id => db.prepare(`SELECT id, status FROM expenses WHERE receipt_id = ?
+    ORDER BY CASE status WHEN 'pending_review' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, id LIMIT 1`).get(id);
+  const e = find(receiptId) || (r.payment_for && find(r.payment_for));
+  if (!e) {
+    db.prepare('UPDATE receipts SET attention_dismissed = 0 WHERE id = ?').run(receiptId);
+    return { detail: "Already added — it's in Review, waiting for you.", where: { view: 'review' } };
+  }
+  if (e.status === 'pending_review') return { detail: "Already added — it's waiting in Review.", where: { view: 'review', expenseId: e.id } };
+  if (e.status === 'approved') return { detail: "Already added — it's in your Expenses.", where: { view: 'ledger', status: 'approved', expenseId: e.id } };
+  return { detail: 'Already added — you rejected it. It\'s kept under Rejected in Expenses.', where: { view: 'ledger', status: 'rejected', expenseId: e.id } };
+}
+
 async function processJob(job, buffer, meta) {
   // Idempotency: same file content is never processed twice
   const hash = sha256File(buffer);
@@ -187,7 +212,13 @@ async function processJob(job, buffer, meta) {
       (SELECT COUNT(*) FROM expenses e WHERE e.receipt_id = receipts.id) AS expense_count
     FROM receipts WHERE sha256 = ?`).get(hash);
   if (existing) {
+    const running = activeJobFor(existing.id, job);
     job.receiptId = existing.id;
+    if (running) {
+      job.status = 'duplicate';
+      job.detail = "This file is already being read — it'll show up in Review when it's done.";
+      return;
+    }
     if (!hasText(existing.raw_text) && !existing.expense_count) {
       // Stored earlier but never read (extraction failed or the app crashed mid-way).
       // Dropping the same file again is the natural "try again" — resume from the
@@ -197,7 +228,7 @@ async function processJob(job, buffer, meta) {
       return;
     }
     job.status = 'duplicate';
-    job.detail = `This exact file was already added — skipped so nothing is counted twice.`;
+    Object.assign(job, whereIsIt(existing.id));
     return;
   }
 

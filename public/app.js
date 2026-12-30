@@ -266,8 +266,36 @@ function waitingPaymentsHtml(waiting, receipts) {
 
 // Documents that produced nothing — unreadable, or nothing found on them — wait in
 // Review until you add an expense by hand, try again, say there's nothing to add,
-// or delete the file. (Card slips have their own section; set-aside lines have their list.)
-const needsAttention = (r, busy) => r.doc_kind !== 'payment' && !r.expense_count && !r.discarded_count && !r.attention_dismissed && !busy.has(r.id);
+// or delete the file. (Card slips have their own section.)
+const nothingAdded = (r, busy) => r.doc_kind !== 'payment' && !r.expense_count && !r.attention_dismissed && !busy.has(r.id);
+const needsAttention = (r, busy) => nothingAdded(r, busy) && !r.discarded_count;
+// Receipts whose every line was judged not eligible wait too, until the user agrees —
+// otherwise the whole receipt would seem to vanish.
+const allSetAside = (r, busy) => nothingAdded(r, busy) && r.discarded_count > 0;
+
+function setAsideHtml(docs, discarded) {
+  if (!docs.length) return '';
+  return `<div class="card group">
+    <div class="group-head"><span class="g-title">Nothing eligible found</span>
+      <span class="g-meta">${docs.length} receipt${docs.length === 1 ? '' : 's'} to confirm</span></div>
+    ${docs.map(r => {
+      const lines = discarded.filter(d => d.receipt_id === r.id);
+      return `
+      <div class="item">
+        <div class="body">
+          <div class="desc">${esc(receiptProvider(r) || r.original_name || r.filename)}</div>
+          <div class="meta"><span>${fmtDate(receiptDate(r) || r.received_at)}</span>${receiptProvider(r) ? `·<span class="muted">${esc(r.original_name || r.filename)}</span>` : ''}</div>
+          ${lines.map(d => `<div class="set-aside-line"><strong>${esc(d.description)}</strong> · ${money(d.amount)} <span class="muted">— ${esc(d.reason)}</span></div>`).join('')}
+          <div class="i-actions" style="margin-top:8px;flex-wrap:wrap">
+            <button class="btn small ghost" data-act="view-receipt" data-rid="${r.id}">${icon('eye')} View</button>
+            <button class="btn small" data-act="aside-ok" data-rid="${r.id}" title="Keep the receipt and stop listing it here">${icon('check')} Agree — not eligible</button>
+            <button class="btn small" data-act="aside-review" data-rid="${r.id}">${icon('undo')} It's medical — review it</button>
+          </div>
+        </div>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
 
 function attentionHtml(docs) {
   if (!docs.length) return '';
@@ -648,13 +676,15 @@ views.review = async function () {
   for (const [k, v] of Object.entries(reviewFilters)) if (v) params.set(k, v);
   const items = await api('/expenses?' + params);
   const settings = await api('/settings');
-  const discardedCount = (await api('/discarded')).length;
+  const discarded = await api('/discarded');
+  const discardedCount = discarded.length;
   const receipts = await api('/receipts');
   const receiptById = new Map(receipts.map(r => [r.id, r]));
   const waiting = receipts.filter(isWaitingPayment);
   // Files still being read aren't stuck — leave them out until their job finishes.
   const busy = new Set((await api('/jobs')).filter(j => ['queued', 'extracting', 'triaging'].includes(j.status)).map(j => j.receiptId));
   const attention = receipts.filter(r => needsAttention(r, busy));
+  const setAside = receipts.filter(r => allSetAside(r, busy));
   selected.clear();
 
   // Group by receipt (or order ref, or standalone)
@@ -700,8 +730,9 @@ views.review = async function () {
     </div>` : ''}
 
     ${attentionHtml(attention)}
+    ${setAsideHtml(setAside, discarded)}
     ${waitingPaymentsHtml(waiting, receipts)}
-    ${items.length === 0 && !waiting.length && !attention.length ? `<div class="card"><div class="empty"><div class="big">${icon('check', 34)}</div>All caught up — nothing to review.<br>${settings.email_enabled ? 'Upload a receipt or wait for the next email check.' : 'Upload a receipt to get started.'}</div></div>` : ''}
+    ${items.length === 0 && !waiting.length && !attention.length && !setAside.length ? `<div class="card"><div class="empty"><div class="big">${icon('check', 34)}</div>All caught up — nothing to review.<br>${settings.email_enabled ? 'Upload a receipt or wait for the next email check.' : 'Upload a receipt to get started.'}</div></div>` : ''}
     ${[...groups.entries()].map(([key, list]) => renderGroup(key, list, settings, receiptById.get(list[0].receipt_id))).join('')}
 
     ${discardedCount ? `<p class="inline-note section-gap">${discardedCount} item${discardedCount === 1 ? ' was' : 's were'} set aside as not eligible — <a href="#/discarded">view them</a>. Nothing is ever deleted.</p>` : ''}
@@ -785,6 +816,16 @@ views.review = async function () {
     if (btn.dataset.act === 'att-dismiss') {
       await api(`/receipts/${rid}/dismiss`, { method: 'POST' });
       toast('Kept — it stays in your backups and the All receipts export');
+      views.review();
+    }
+    if (btn.dataset.act === 'aside-ok') {
+      await api(`/receipts/${rid}/dismiss`, { method: 'POST' });
+      toast('Kept as not eligible — find it any time in the set-aside list');
+      views.review();
+    }
+    if (btn.dataset.act === 'aside-review') {
+      for (const d of discarded.filter(d => d.receipt_id === rid)) await api(`/discarded/${d.id}/requeue`, { method: 'POST' });
+      toast('Ready to review below');
       views.review();
     }
     if (btn.dataset.act === 'att-delete') {
@@ -1292,7 +1333,7 @@ function openReviewPane(e, settings, { list, order, rowFor }) {
 const ledgerFilters = { q: '', category: '', year: '', status: 'approved', reimbursed: '', pre_hsa: '' };
 const ledgerSelected = new Set();
 
-views.ledger = async function () {
+views.ledger = async function ({ open } = {}) {
   main.innerHTML = '<div class="empty">Loading…</div>';
   const params = new URLSearchParams();
   const settings = await api('/settings');
@@ -1469,6 +1510,8 @@ views.ledger = async function () {
     const e = rows.find(x => x.id === id);
     if (e) openExpensePane(e, settings, refresh);
   };
+
+  if (open) refresh(open);
 
   async function handleBulk(action) {
     const ids = [...ledgerSelected];
@@ -2035,15 +2078,29 @@ async function pollJobs() {
       if (jobs.length && (currentView === 'review' || currentView === 'ledger' || currentView === 'dashboard')) views[currentView]();
       // Auto-dismiss successful jobs after a few seconds. Errors stay on screen
       // until the user dismisses them — a failed file must never vanish unseen.
+      // "Already added" stays longer: it has a button to reach.
       setTimeout(async () => {
         try {
           await api('/jobs/clear', { method: 'POST', body: {} });
           renderJobs((await api('/jobs').catch(() => [])));
         } catch { }
-      }, 6000);
+      }, jobs.some(j => j.where) ? 15000 : 6000);
     }
   };
   tick();
+}
+
+/** Opens an already-added receipt wherever it is now, clearing filters that could hide it. */
+function showWhere({ view, status, expenseId }) {
+  if (view === 'review') {
+    for (const k of Object.keys(reviewFilters)) reviewFilters[k] = '';
+    reviewNext = expenseId ?? null;
+    navigate('review');
+    return;
+  }
+  for (const k of Object.keys(ledgerFilters)) ledgerFilters[k] = '';
+  ledgerFilters.status = status;
+  navigate('ledger', { open: expenseId });
 }
 
 function renderJobs(jobs) {
@@ -2057,10 +2114,17 @@ function renderJobs(jobs) {
       : j.status === 'done' ? `<span class="ok">${icon('check')}</span>`
       : j.status === 'duplicate' ? `<span class="muted">${icon('copy')}</span>`
       : `<span class="err">${icon('x')}</span>`;
-    const extra = j.status === 'done' ? `${j.queued} to review${j.discarded ? `, ${j.discarded} set aside as not eligible` : ''}` : (j.detail || statusText[j.status]);
+    const extra = j.status === 'done' && !j.queued && j.discarded ? 'Nothing eligible found — confirm it in Review'
+      : j.status === 'done' ? `${j.queued} to review${j.discarded ? `, ${j.discarded} set aside as not eligible` : ''}` : (j.detail || statusText[j.status]);
     const dismiss = j.status === 'error' ? `<button class="btn small ghost job-dismiss" data-job="${j.id}" title="Dismiss">${icon('x')}</button>` : '';
-    return `<div class="card job">${mark}<div class="j-body"><div class="j-name">${esc(j.name)}</div><div class="j-detail">${esc(active ? statusText[j.status] : extra)}</div></div>${dismiss}</div>`;
+    return `<div class="card job">${mark}<div class="j-body"><div class="j-name">${esc(j.name)}</div><div class="j-detail">${esc(active ? statusText[j.status] : extra)}</div></div>${j.where ? `<button class="btn small job-show" data-job="${j.id}">Show</button>` : ''}${dismiss}</div>`;
   }).join('');
+  $$('.job-show').forEach(b => b.addEventListener('click', async () => {
+    const id = Number(b.dataset.job);
+    b.closest('.job').remove(); // it would cover what it opens
+    showWhere(jobs.find(j => j.id === id).where);
+    await api('/jobs/clear', { method: 'POST', body: { id } }).catch(() => { });
+  }));
   $$('.job-dismiss').forEach(b => b.addEventListener('click', async () => {
     try { await api('/jobs/clear', { method: 'POST', body: { id: Number(b.dataset.job) } }); } catch { }
     renderJobs(await api('/jobs').catch(() => []));

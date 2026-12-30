@@ -115,14 +115,13 @@ api.get('/stats', wrap((req, res) => {
   `).all();
   const receipts_count = db.prepare('SELECT COUNT(*) AS n FROM receipts').get().n;
   const discarded_count = db.prepare('SELECT COUNT(*) AS n FROM discarded').get().n;
-  // Documents waiting on the user besides line items: ones that produced nothing (not still
-  // being read) and card slips not yet linked. Review's badge counts them too.
+  // Documents waiting on the user besides line items: ones that added no expense — nothing
+  // found, or every line set aside — until the user confirms (not still being read), and card slips not yet linked. Review's badge counts them too.
   const busy = new Set(listJobs().filter(j => ['queued', 'extracting', 'triaging'].includes(j.status)).map(j => j.receiptId));
   const attention_count = db.prepare(`
     SELECT r.id FROM receipts r
     WHERE COALESCE(r.doc_kind, '') != 'payment' AND COALESCE(r.attention_dismissed, 0) = 0
-      AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.receipt_id = r.id)
-      AND NOT EXISTS (SELECT 1 FROM discarded d WHERE d.receipt_id = r.id)`).all().filter(r => !busy.has(r.id)).length;
+      AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.receipt_id = r.id)`).all().filter(r => !busy.has(r.id)).length;
   const waiting_payment_count = db.prepare(`
     SELECT COUNT(*) AS n FROM receipts r WHERE r.doc_kind = 'payment' AND r.payment_for IS NULL
       AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.receipt_id = r.id)`).get().n;

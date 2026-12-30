@@ -27,7 +27,7 @@ The app checks the releases page each time it opens and shows an **Update availa
 
 - **Dashboard** — tax-free withdrawal balance, totals by category and year, recent activity.
 - **Drag & drop ingestion** — drop PDF, photo (JPG/PNG/HEIC/TIFF/GIF/WebP), HTML, or saved-email (.eml) receipts anywhere in the app. Text is extracted (with OCR fallback for photos), split into line items, and AI-triaged.
-- **AI eligibility triage** — each line item gets a verdict, a confidence level, and a plain-English rationale that becomes part of the permanent record. Clearly ineligible items (groceries, electronics…) are set aside instead of cluttering Review — never silently deleted, and can be sent back to Review.
+- **AI eligibility triage** — each line item gets a verdict, a confidence level, and a plain-English rationale that becomes part of the permanent record. Clearly ineligible items (groceries, electronics…) are set aside — never silently deleted, and can be sent back to Review. A receipt where nothing was eligible waits in Review until you agree.
 - **Review** — check each item beside its receipt, then approve / reject, individually, per-receipt, or in bulk. Documents that produced nothing (unreadable, or nothing found) wait here under *Needs attention* until you add an expense by hand, try again, or mark them as having nothing to add. Supplements default to *Low confidence, needs a Letter of Medical Necessity* rather than being decided for you.
 - **Expenses** — searchable, filterable permanent record. Mark entries reimbursed when you eventually withdraw. Every row opens its source receipt, with options to download it, re-check it with AI, or delete it.
 - **HSA establishment date** — set it in Settings. Expenses dated earlier can't be reimbursed tax-free, so approved ones are kept as *records only*: still in Expenses and exports, but not counted toward what you can withdraw (unless you mark one as counting, e.g. funds moved from an earlier HSA).
@@ -47,7 +47,7 @@ The app checks the releases page each time it opens and shows an **Update availa
 |---|---|---|
 | **Claude (Anthropic) API key** (default) | Pay-per-use (pennies per receipt) | Get a key at [console.anthropic.com](https://console.anthropic.com). Uses Claude's Sonnet model — if the model is ever retired, the app switches itself to the newest Sonnet automatically. |
 | **ChatGPT (OpenAI) API key** | Pay-per-use (pennies per receipt) | Get a key at [platform.openai.com/api-keys](https://platform.openai.com/api-keys). Uses OpenAI's small "mini" model, with the same automatic switching. |
-| **Offline keywords** | Free | No AI. Coarse — only flags obvious matches. Also used automatically as a fallback if the AI engine fails, with a clear warning on each result. |
+| **Offline keywords** | Free | No AI. Coarse — recognizes obvious matches and leaves everything else for you to judge in Review. Also used automatically as a fallback if the AI engine fails, with a clear warning on each result. |
 
 ## Running from source
 
