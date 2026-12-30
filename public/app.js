@@ -110,7 +110,7 @@ function preHsaChip(e, settings) {
   if (!beforeEstablished(e, settings)) return '';
   const since = `Dated before your HSA was opened (${fmtDate(settings.hsa_established)}).`;
   if (e.status === 'approved' && e.pre_hsa_override) return `<span class="chip pre-hsa counted" title="${since} You marked it as counting toward your tax-free amount.">Before HSA · counted</span>`;
-  if (isRecordOnly(e, settings) && e.reimbursed) return `<span class="chip pre-hsa" title="${since} You marked it as paid back from your HSA — worth checking with a tax preparer.">Paid back · before HSA opened</span>`;
+  if (isRecordOnly(e, settings) && e.reimbursed) return `<span class="chip pre-hsa" title="${since} You marked it as withdrawn from your HSA — worth checking with a tax preparer.">Withdrawn · before HSA opened</span>`;
   if (isRecordOnly(e, settings)) return `<span class="chip pre-hsa record" title="${since} Kept as a record; it doesn't count toward your tax-free amount.">Before HSA · record only</span>`;
   return `<span class="chip pre-hsa" title="${since} The IRS only counts expenses from after that date.">Before HSA opened</span>`;
 }
@@ -607,7 +607,7 @@ const introHtml = (cta = '') => `
   <div class="intro-facts">
     <h2>Good to know</h2>
     <div class="intro-cols">
-      <div><strong>Only costs after your HSA opened count</strong><p>Earlier medical bills can't be paid back tax-free.</p></div>
+      <div><strong>Only costs after your HSA opened count</strong><p>You can't withdraw money tax-free for earlier medical bills.</p></div>
       <div><strong>Before 65, don't take out more than your receipts cover</strong><p>Anything extra that isn't for medical costs is taxed, plus a 20% penalty.</p></div>
       <div><strong>Some states still tax HSAs</strong><p>California is one, and that includes gains and dividends each year. The federal tax breaks are the same everywhere.</p></div>
     </div>
@@ -658,7 +658,7 @@ const HELP_QUESTIONS = [
     ['I already pay with my HSA debit card. Should I still save receipts?', "Yes. You need to be able to show that the money went to medical costs. In Review, tick <strong>Paid with my HSA card</strong> before you approve it. The app keeps the proof and leaves it out of your tax-free amount, because your HSA has already paid for it."],
     ['What counts as a medical cost?', "<strong>Usually yes:</strong> doctor and dentist visits, prescriptions, over-the-counter medicine, glasses and contacts, and period products. <strong>Usually no:</strong> most insurance premiums, gym memberships, vitamins and cosmetic treatments. The app checks each item, and you decide. Costs for your spouse and the dependents on your tax return count too."],
     ['What makes a good receipt?', "One that shows who you paid, the date, what it was for and how much you paid. A card slip often shows only the total, so ask for an itemized receipt or bill."],
-    ['Can I add old receipts?', "Yes, if the cost came after your HSA was opened, you paid it yourself, and you haven't been paid back or deducted it on your taxes. The app keeps older ones as records, but leaves them out of your tax-free amount."],
+    ['Can I add old receipts?', "Yes, if the cost came after your HSA was opened, you paid it yourself, and you haven't already withdrawn money for it or deducted it on your taxes. The app keeps older ones as records, but leaves them out of your tax-free amount."],
   ]],
   ['Withdrawing money', [
     ['When should I withdraw money?', "Whenever you like, this year or in 30 years. The longer the money stays invested, the longer it has to grow, though investments can also lose value. And if you need cash, your receipts are there to back it up."],
@@ -697,7 +697,7 @@ views.help = function ({ to } = {}) {
           ${part('withdraw', 'When you want to withdraw money', 'ol', [
             'In <a href="#/ledger">Expenses</a>, select the costs you want to pay yourself back for. The app adds them up.',
             'On your HSA provider\'s website, such as Fidelity or Lively, move that amount to your bank. If it\'s invested, you may need to sell some investments first.',
-            'Come back and choose <strong>Mark paid back</strong>, so those costs are never counted twice.'])}
+            'Come back and choose <strong>Mark as withdrawn</strong>, so those costs are never counted twice.'])}
           ${part('taxes', 'When you do your taxes', 'ul', [
             '<strong>Money went into your HSA this year?</strong> File Form 8889 with your tax return, even if it all came from your paycheck or employer.',
             '<strong>Money came out?</strong> Report it on Form 8889 too. Your HSA provider sends you a 1099-SA with the amount.',
@@ -754,7 +754,7 @@ const nextStepsHtml = first => `
     <ol>
       <li><strong>Now: save every receipt</strong><p>Pay medical bills with your own money and add the receipts here. Each one you approve raises your tax-free amount.</p></li>
       <li><strong>For years: leave it invested</strong><p>Your HSA can grow untaxed while the receipts wait here. There's no deadline to use them.</p></li>
-      <li><strong>When you want the money</strong><p>Move it to your bank on your HSA provider's website, then mark those costs as paid back here.</p></li>
+      <li><strong>When you want the money</strong><p>Move it to your bank on your HSA provider's website, then mark those costs as withdrawn here.</p></li>
       <li><strong>At tax time</strong><p>File Form 8889 for any year money went into or came out of your HSA. Keep your receipts here.</p></li>
     </ol>
     <p><a href="#/help">Help</a> has a step-by-step guide whenever you need it.</p>
@@ -792,8 +792,8 @@ views.dashboard = async function () {
 
   const waiting = s.pending_count + (s.attention_count || 0) + (s.waiting_payment_count || 0); // same as the Review badge
   const n = s.approved_count, records = s.record_only_count, plural = k => k === 1 ? '' : 's';
-  // Only what came out of the counted total, so the sum always works (records only can be paid back too).
-  const paidBack = Math.round((s.approved_total - s.unreimbursed_total) * 100) / 100;
+  // Only what came out of the counted total, so the sum always works (records only can be marked withdrawn too).
+  const withdrawn = Math.round((s.approved_total - s.unreimbursed_total) * 100) / 100;
   const rate = TAX_RATES.includes(Number(settings.tax_rate)) ? Number(settings.tax_rate) : 0;
   const showNext = !settings.next_steps_hidden && n + records <= 3; // for someone new; it goes away by itself after a few
 
@@ -811,11 +811,11 @@ views.dashboard = async function () {
         <h2>Yours tax-free, whenever you want it</h2>
         <div class="amount">${money(s.unreimbursed_total)}</div>
         <p>${!n ? 'Approve a receipt in Review and it counts here.'
-          : paidBack > 0 ? `${money(s.approved_total)} approved, minus ${money(paidBack)} already paid from your HSA`
-            : `${n} expense${plural(n)} approved, none paid back yet`}</p>
+          : withdrawn > 0 ? `${money(s.approved_total)} in approved expenses, minus ${money(withdrawn)} already withdrawn or paid with your HSA card`
+            : `From ${n} approved expense${plural(n)}. You haven't withdrawn any of it yet.`}</p>
         ${s.unreimbursed_total > 0 ? "<p>There's no deadline, so you can leave it invested and let it grow.</p>" : ''}
         ${records ? `<p class="home-records">Not counted: <a href="#/ledger" id="dash-prehsa">${records} record${plural(records)} only (${money(s.record_only_total)})</a>, dated before your HSA was opened.</p>` : ''}
-        ${s.record_only_reimbursed_count ? `<p class="home-records"><strong>${s.record_only_reimbursed_count} record${plural(s.record_only_reimbursed_count)} only ${s.record_only_reimbursed_count === 1 ? 'was' : 'were'} marked paid back</strong> — worth checking with a tax preparer.</p>` : ''}
+        ${s.record_only_reimbursed_count ? `<p class="home-records"><strong>${s.record_only_reimbursed_count} record${plural(s.record_only_reimbursed_count)} only ${s.record_only_reimbursed_count === 1 ? 'was' : 'were'} marked withdrawn</strong> — worth checking with a tax preparer.</p>` : ''}
         <a href="#/help" id="dash-withdraw">How do I withdraw money?</a>
       </div>
       <div class="card home-saved" id="dash-saved">${savedHtml(s.approved_total, rate)}</div>
@@ -1235,7 +1235,7 @@ function expensePaneHtml(e, settings) {
       <div><div class="m-label">Date of service</div><div class="m-value">${fmtDate(e.date)} ${preHsaChip(e, settings)}</div></div>
       <div><div class="m-label">Provider</div><div class="m-value">${esc(e.provider || '—')}</div></div>
       <div><div class="m-label">Category</div><div class="m-value"><span class="chip cat">${esc(e.category)}</span></div></div>
-      <div><div class="m-label">Paid back</div><div class="m-value">${e.hsa_card ? 'Paid with HSA card' : e.reimbursed ? `Yes — ${fmtDate(e.date_reimbursed)}` : 'Not yet'}</div></div>
+      <div><div class="m-label">Withdrawn</div><div class="m-value">${e.hsa_card ? 'Paid with HSA card' : e.reimbursed ? `Yes — ${fmtDate(e.date_reimbursed)}` : 'Not yet'}</div></div>
       <div><div class="m-label">Source</div><div class="m-value">${esc({ upload: 'Added by you', email: 'Email', import: 'Imported', manual: 'Entered by hand' }[e.source_type] || e.source_type)}${e.payment_method ? ` · ${esc(e.payment_method)}` : ''}</div></div>
       <div><div class="m-label">AI confidence</div><div class="m-value">${notAiChecked(e) ? confChip(e) : e.confidence ? `<span class="chip conf-${esc(e.confidence)}">${esc(e.confidence)}</span>` : '—'}</div></div>
       ${e.order_ref ? `<div><div class="m-label">Order ref</div><div class="m-value mono">${esc(e.order_ref)}</div></div>` : ''}
@@ -1250,7 +1250,7 @@ function expensePaneHtml(e, settings) {
       ? `Dated before your HSA was opened (${fmtDate(settings.hsa_established)}). The IRS only counts expenses from after that date — if you approve it, you'll choose whether to keep it as a record or count it.`
       : e.pre_hsa_override
         ? `Dated before your HSA was opened (${fmtDate(settings.hsa_established)}), but you marked it as counting toward your tax-free amount. Keep a note of why it qualifies — for example, the money came from an HSA you opened earlier.`
-        : `Kept as a record. It's dated before your HSA was opened (${fmtDate(settings.hsa_established)}), so it doesn't count toward your tax-free amount.${e.reimbursed ? ' <strong>You marked it as paid back from your HSA</strong> — worth checking with a tax preparer.' : ''}`}
+        : `Kept as a record. It's dated before your HSA was opened (${fmtDate(settings.hsa_established)}), so it doesn't count toward your tax-free amount.${e.reimbursed ? ' <strong>You marked it as withdrawn from your HSA</strong> — worth checking with a tax preparer.' : ''}`}
       ${e.status === 'approved' ? `<div style="margin-top:8px"><button class="btn small" data-pane-act="pre-hsa">${e.pre_hsa_override ? 'Make it record only' : 'It qualifies — count it'}</button></div>` : ''}</div>` : ''}
     ${e.rationale ? `<div class="drawer-section-title">Why it's eligible</div><div class="drawer-rationale">${esc(e.rationale)}</div>` : ''}
     <div class="drawer-section-title rc-head"><span>Receipt${e.receipt_original_name ? ` — ${esc(e.receipt_original_name)}` : ''}</span>
@@ -1281,7 +1281,7 @@ function expensePaneHtml(e, settings) {
   </div>
   <div class="drawer-foot">
     ${e.status === 'approved'
-      ? `<button class="btn primary" data-pane-act="toggle-reimb">${e.reimbursed ? 'Mark not paid back' : 'Mark paid back'}</button>`
+      ? `<button class="btn primary" data-pane-act="toggle-reimb">${e.reimbursed ? 'Mark as not withdrawn' : 'Mark as withdrawn'}</button>`
       : e.status === 'pending_review'
         ? `<button class="btn good" data-pane-act="approve">${icon('check')} Approve</button>`
         : `<button class="btn primary" data-pane-act="reopen">${icon('undo')} Send back to Review</button>`}
@@ -1418,12 +1418,12 @@ function openExpensePane(e, settings, refresh) {
       if (act === 'toggle-reimb') {
         if (e.reimbursed) {
           await api(`/expenses/${e.id}/reimburse`, { method: 'POST', body: { reimbursed: false } });
-          toast('Marked not paid back');
+          toast('Marked as not withdrawn');
           refresh(e.id);
         } else {
           reimburseModal(async date => {
             await api(`/expenses/${e.id}/reimburse`, { method: 'POST', body: { reimbursed: true, date_reimbursed: date } });
-            toast('Marked paid back');
+            toast('Marked as withdrawn');
             refresh(e.id);
           });
         }
@@ -1457,7 +1457,7 @@ function reviewPaneHtml(e, settings, { list, next }) {
       <div style="margin-top:8px"><button class="btn small" data-rp-act="not-dup">Not a duplicate</button></div></div>` : ''}
     ${beforeEstablished(e, settings) ? `<div class="pre-hsa-note">Dated before your HSA was opened (${fmtDate(settings.hsa_established)}). The IRS only counts expenses from after that date — if you approve it, you'll choose whether to keep it as a record or count it.</div>` : ''}
 
-    <label class="hsa-card"><input type="checkbox" id="rp-hsa-card" ${e.hsa_card ? 'checked' : ''}> <span>Paid with my HSA card<small>It's saved as already paid back, so you don't take the money out twice.</small></span></label>
+    <label class="hsa-card"><input type="checkbox" id="rp-hsa-card" ${e.hsa_card ? 'checked' : ''}> <span>Paid with my HSA card<small>Your HSA already paid for this, so it won't count as money you can still withdraw.</small></span></label>
 
     <div class="drawer-section-title">Check against the receipt</div>
     <div class="pane-fields">
@@ -1629,10 +1629,10 @@ views.ledger = async function ({ open } = {}) {
         <option value="">All years</option>
         ${years.map(y => `<option ${ledgerFilters.year === y ? 'selected' : ''}>${y}</option>`).join('')}
       </select>
-      <select id="lg-reimb" aria-label="Paid back">
-        <option value="">Paid back or not</option>
-        <option value="no" ${ledgerFilters.reimbursed === 'no' ? 'selected' : ''}>Not paid back</option>
-        <option value="yes" ${ledgerFilters.reimbursed === 'yes' ? 'selected' : ''}>Paid back</option>
+      <select id="lg-reimb" aria-label="Withdrawn">
+        <option value="">Withdrawn or not</option>
+        <option value="no" ${ledgerFilters.reimbursed === 'no' ? 'selected' : ''}>Not withdrawn</option>
+        <option value="yes" ${ledgerFilters.reimbursed === 'yes' ? 'selected' : ''}>Withdrawn</option>
       </select>
       ${settings.hsa_established ? `<select id="lg-prehsa" aria-label="Date">
         <option value="">Any date</option>
@@ -1645,7 +1645,7 @@ views.ledger = async function ({ open } = {}) {
       <thead><tr>
         <th style="width:26px"><input type="checkbox" id="lg-all" title="Select all" aria-label="Select all"></th>
         <th data-sort="date">Date</th><th class="col-extra" data-sort="provider">Provider</th><th data-sort="description">Description</th><th class="col-extra" data-sort="category">Category</th>
-        <th class="num" data-sort="amount" data-type="num">Amount</th>${showStatus ? '<th data-sort="status">Status</th>' : '<th class="col-extra" data-sort="reimbursed">Paid back</th>'}
+        <th class="num" data-sort="amount" data-type="num">Amount</th>${showStatus ? '<th data-sort="status">Status</th>' : '<th class="col-extra" data-sort="reimbursed">Withdrawn</th>'}
       </tr></thead>
       <tbody>
         ${rows.map(e => `
@@ -1657,7 +1657,7 @@ views.ledger = async function ({ open } = {}) {
           <td class="col-extra"><span class="chip cat">${esc(e.category)}</span></td>
           <td class="num" data-v="${e.amount}">${money(e.amount)}</td>
           ${showStatus
-            ? `<td><span class="chip status-${e.status}">${e.status.replace('pending_review', 'to review')}</span>${e.reimbursed ? `<div class="good-text" style="font-size:12px;margin-top:3px">Paid back ${fmtDate(e.date_reimbursed)}</div>` : ''}</td>`
+            ? `<td><span class="chip status-${e.status}">${e.status.replace('pending_review', 'to review')}</span>${e.reimbursed ? `<div class="good-text" style="font-size:12px;margin-top:3px">Withdrawn ${fmtDate(e.date_reimbursed)}</div>` : ''}</td>`
             : `<td class="col-extra" data-v="${e.reimbursed ? esc(e.date_reimbursed || '9999') : ''}">${e.reimbursed ? `<span class="good-text">${icon('check')} ${fmtDate(e.date_reimbursed)}</span>` : '<span class="muted">No</span>'}</td>`}
         </tr>`).join('') || '<tr><td colspan="8" class="empty">No matching expenses</td></tr>'}
       </tbody>
@@ -1666,8 +1666,8 @@ views.ledger = async function ({ open } = {}) {
 
     <div class="bulkbar" id="lg-bulkbar" hidden>
       <span id="lg-bulk-count"></span>
-      <button class="btn small good" data-bulk="reimburse">${icon('check')} Mark paid back</button>
-      <button class="btn small" data-bulk="unreimburse">Mark not paid back</button>
+      <button class="btn small good" data-bulk="reimburse">${icon('check')} Mark as withdrawn</button>
+      <button class="btn small" data-bulk="unreimburse">Mark as not withdrawn</button>
       <button class="btn small" data-bulk="receipts">${icon('download')} Receipts</button>
       <button class="btn small" data-bulk="csv">${icon('download')} CSV</button>
       <button class="btn small" data-bulk="category">Category…</button>
@@ -1769,13 +1769,13 @@ views.ledger = async function ({ open } = {}) {
       reimburseModal(async date => {
         const r = await api('/expenses/bulk', { method: 'POST', body: { ids, action: 'reimburse', date_reimbursed: date } });
         done(r.count < ids.length
-          ? `${r.count} marked paid back (${ids.length - r.count} skipped — only approved expenses can be)`
-          : `${r.count} marked paid back`);
+          ? `${r.count} marked as withdrawn (${ids.length - r.count} skipped — only approved expenses can be)`
+          : `${r.count} marked as withdrawn`);
       });
     }
     if (action === 'unreimburse') {
       await api('/expenses/bulk', { method: 'POST', body: { ids, action: 'unreimburse' } });
-      done(`${ids.length} marked not paid back`);
+      done(`${ids.length} marked as not withdrawn`);
     }
     if (action === 'reject') {
       await api('/expenses/bulk', { method: 'POST', body: { ids, action: 'reject' } });
@@ -2235,7 +2235,7 @@ function editExpenseModal(item, settings, onSave) {
     payment_method: $('#m-pay').value,
     order_ref: $('#m-order').value,
     notes: $('#m-notes').value,
-    // Only when it changed, so saving another edit never touches an expense paid back by withdrawal.
+    // Only when it changed, so saving another edit never touches an expense marked withdrawn.
     ...($('#m-hsa-card').checked !== !!item?.hsa_card && { hsa_card: $('#m-hsa-card').checked }),
   });
   const validate = b => {
@@ -2255,13 +2255,13 @@ function editExpenseModal(item, settings, onSave) {
 
 function reimburseModal(onConfirm) {
   openModal(`
-    <h3>Mark paid back</h3>
+    <h3>Mark as withdrawn</h3>
     <p style="font-size:13px;color:var(--ink-2);line-height:1.5;margin:0 0 10px">Use this after you've taken the money out of your HSA, or if your HSA card paid for it. This app can't move money.</p>
     <div class="field"><label for="m-reimb-date">Date it came out of your HSA</label>
       <input type="date" id="m-reimb-date" value="${localToday()}"></div>
     <div class="m-actions">
       <button class="btn" data-close>Cancel</button>
-      <button class="btn primary" id="m-reimb-ok">Mark paid back</button>
+      <button class="btn primary" id="m-reimb-ok">Mark as withdrawn</button>
     </div>`);
   $('#m-reimb-ok').addEventListener('click', async () => {
     const d = $('#m-reimb-date').value;

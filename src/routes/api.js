@@ -386,7 +386,7 @@ api.post('/expenses/:id/reimburse', wrap((req, res) => {
   const row = db.prepare('SELECT status FROM expenses WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (reimbursed && row.status !== 'approved') {
-    return res.status(400).json({ error: 'Only approved expenses can be marked paid back' });
+    return res.status(400).json({ error: 'Only approved expenses can be marked as withdrawn' });
   }
   db.prepare("UPDATE expenses SET hsa_card = 0, reimbursed = ?, date_reimbursed = ?, updated_at = datetime('now') WHERE id = ?")
     .run(reimbursed ? 1 : 0, reimbursed ? (date_reimbursed || localToday()) : null, req.params.id);

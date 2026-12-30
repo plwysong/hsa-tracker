@@ -106,7 +106,7 @@ db.exec(`
 `);
 
 /**
- * Marks an expense as paid with the HSA card, or not. On, it's paid back as of its own
+ * Marks an expense as paid with the HSA card, or not. On, it's withdrawn as of its own
  * date, so it never adds to what can still be taken out. Works before approval too.
  */
 export function setHsaCard(id, on) {
@@ -205,7 +205,7 @@ function addColumn(table, column, definition) {
 addColumn('expenses', 'pre_hsa_override', 'INTEGER DEFAULT 0');
 // Migration: what a line cost before a document-level discount was spread across it.
 addColumn('expenses', 'list_amount', 'REAL');
-// Paid straight from the HSA with its card: already paid back, on the day of the expense.
+// Paid straight from the HSA with its card: already withdrawn, on the day of the expense.
 addColumn('expenses', 'hsa_card', 'INTEGER DEFAULT 0');
 // Migration: which engine judged the line ('keywords' / 'keywords-fallback' mean no AI
 // looked at it). Empty on rows from older versions and on rows the user created.

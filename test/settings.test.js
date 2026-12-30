@@ -38,7 +38,7 @@ test('hiding "What happens next?" is remembered', async () => {
   assert.equal((await settings()).next_steps_hidden, true);
 });
 
-test("Home's sum works out even when a record-only expense was paid back", async () => {
+test("Home's sum works out even when a record-only expense was withdrawn", async () => {
   await save({ hsa_established: '2025-01-01' });
   const add = db.prepare("INSERT INTO expenses (date, provider, description, amount, status, reimbursed) VALUES (?, 'Sample Clinic', 'Visit', ?, 'approved', ?)");
   add.run('2026-01-05', 100, 0);

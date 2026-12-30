@@ -26,7 +26,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}/api`;
 });
 
-test('ticked in Review, it is approved as already paid back, on the date of the expense', async () => {
+test('ticked in Review, it is approved as already withdrawn, on the date of the expense', async () => {
   const card = pending('2026-03-01', 80), own = pending('2026-03-02', 50);
   await call('POST', '/expenses/bulk', { ids: [card], action: 'hsa_card', on: true });
   assert.equal((await stats()).reimbursed_total, 0); // nothing counts until it's approved
@@ -52,7 +52,7 @@ test('it can be undone, and leaves an ordinary withdrawal alone', async () => {
   assert.equal(row(b).date_reimbursed, '2026-06-01');
 });
 
-test('"Mark not paid back" clears it', async () => {
+test('"Mark as not withdrawn" clears it', async () => {
   const a = pending('2026-05-01', 15);
   await call('PATCH', `/expenses/${a}`, { hsa_card: true });
   await call('POST', `/expenses/${a}/approve`, {});
