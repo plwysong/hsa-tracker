@@ -21,7 +21,8 @@ const { version } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'ut
 // ---------- Who's calling ----------
 // Assistants introduce themselves by an internal name; the user knows them by another.
 // Claude's app connects twice: as itself, and as "local-agent-mode-<our name>" for its agent chats.
-const KNOWN = [[/claude|^local-agent-mode/i, 'Claude'], [/codex|chatgpt|openai/i, 'ChatGPT'], [/cursor|grok/i, 'Grok Build']];
+// Before either, it makes a quick trial connection as "<our name>-era-probe".
+const KNOWN = [[/claude|^local-agent-mode|-era-probe\b/i, 'Claude'], [/codex|chatgpt|openai/i, 'ChatGPT'], [/cursor|grok/i, 'Grok Build']];
 export function nameOf(raw) {
   let s = String(raw || '');
   try { s = decodeURIComponent(s); } catch { /* not encoded */ }
@@ -31,6 +32,8 @@ export function nameOf(raw) {
 
 const state = Object.create(null); // names come from outside: "constructor" is just a name here
 try { Object.assign(state, JSON.parse(readFileSync(FILE, 'utf8'))); } catch { /* none yet */ }
+// Drop an entry saved under an internal name we've since learned (v2.3.0 listed Claude's trial connection).
+for (const n of Object.keys(state)) if (KNOWN.some(([re, known]) => re.test(n) && known !== n)) delete state[n];
 function update(name, change) {
   state[name] = { ...state[name], ...change };
   writeFileSync(FILE + '.partial', JSON.stringify(state), { mode: 0o600 });

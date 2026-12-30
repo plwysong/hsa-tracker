@@ -17,6 +17,8 @@ before(async () => {
   process.env.HSA_PDF_SERVICES_DIR = mkdtempSync(path.join(tmpdir(), 'hsa-pdfservices-'));
   ({ db, setSetting } = await import('../src/db.js'));
   setSetting('ai_provider', 'keywords');
+  // As v2.3.0 left it: Claude's trial connection saved as an assistant of its own.
+  writeFileSync(path.join(process.env.HSA_DATA_DIR, 'assistants.json'), JSON.stringify({ 'HSA Tracker-era-probe': { lastUsed: 1 }, 'Some Tool': { off: true } }));
   lock = await import('../src/lib/lock.js');
   const { onApprovalsChange } = await import('../src/lib/approvals.js');
   const { api } = await import('../src/routes/api.js');
@@ -336,6 +338,14 @@ test('the pop-up lists everything that would change, and survives a record chang
   assert.match((await running).error, /changed while/);
 });
 
+test('Claude’s trial connection isn’t listed as another assistant, even if an older version saved it', async () => {
+  const names = async () => (await asApp('/assistants')).assistants.map(a => a.name);
+  assert.ok(!(await names()).some(n => /probe/.test(n)));
+  await asAssistant({}, 'HSA Tracker-era-probe');
+  assert.ok(!(await names()).some(n => /probe/.test(n)));
+  assert.match((await asAssistant({}, 'Some Tool')).error, /disconnected/); // tidying up lets nobody back in
+});
+
 test('any name an assistant gives shows up in Settings, and names can’t pile up', async () => {
   await asAssistant({}, 'constructor');
   for (let i = 0; i < 40; i++) await asAssistant({}, `helper ${i}`);
@@ -370,10 +380,12 @@ test('the connector says so when HSA Tracker is closed and it isn’t part of an
   p.kill();
 });
 
-test('both of Claude’s connections count as Claude, so Disconnect shuts out both', async () => {
+test('all of Claude’s connections count as Claude, so Disconnect shuts them all out', async () => {
   const { nameOf, seen } = await import('../src/lib/assistants.js');
   assert.equal(nameOf('local-agent-mode-HSA Tracker'), 'Claude');
   assert.equal(nameOf('claude-ai'), 'Claude');
+  assert.equal(nameOf('HSA Tracker-era-probe'), 'Claude');
+  assert.equal(seen('HSA Tracker-era-probe'), false);
   assert.equal(seen('local-agent-mode-HSA Tracker'), false); // disconnected in the test above
 });
 
